@@ -51,12 +51,46 @@
             patchelf = pkgs.buildPackages.patchelf_0_19_3;
           }
         ));
+      # gdb for macOS built on another OS (e.g. Linux): only needs Python's headers and libpython to
+      # link against, so take nixpkgs' own macOS Python, the one a native build uses, substituted
+      # from cache.nixos.org (it can't be built there). gdb's configure runs python-config.py with
+      # a Python for the build machine, given the macOS one's sysconfig data.
+      fun_python_darwin_cross =
+        pkgs: v:
+        let
+          inherit (pkgs.stdenv.hostPlatform) system;
+          python = (nixpkgsFor system).legacyPackages.${system}."python${v}";
+          buildPython = pkgs.buildPackages."python${v}";
+          sysconfigdata = pkgs.buildPackages.runCommand "python${v}-darwin-sysconfigdata" { } ''
+            mkdir $out
+            ln -s ${python}/lib/python${python.pythonVersion}/_sysconfigdata__darwin_darwin.py $out/
+          '';
+        in
+        python
+        // {
+          pythonOnBuildForHost.interpreter = pkgs.buildPackages.writeShellScript "python${v}-for-darwin" ''
+            export _PYTHON_SYSCONFIGDATA_NAME=_sysconfigdata__darwin_darwin
+            export PYTHONPATH=${sysconfigdata}
+            exec ${buildPython.interpreter} "$@"
+          '';
+        };
+
       fun_gdb =
         pkgs:
         (lib.genAttrs pythonVersions (
           v:
           pkgs.callPackage ./gdb_for_pwndbg/gdb.nix {
-            python3 = pkgs."python${v}";
+            # iOS/Android: prebuilt CPython 3.14 (see ios/python.nix, android/python.nix);
+            # macOS cross-compiled from another OS: see fun_python_darwin_cross
+            python3 =
+              if pkgs.stdenv.hostPlatform.isiOS then
+                pkgs.gdb-python-ios
+              else if pkgs.stdenv.hostPlatform.isAndroid then
+                pkgs.gdb-python-android
+              else if pkgs.stdenv.hostPlatform.isDarwin && !pkgs.stdenv.buildPlatform.isDarwin then
+                fun_python_darwin_cross pkgs v
+              else
+                pkgs."python${v}";
             version = "18.1";
             pypiVersion = "18.1.0.post3";
             src = pkgs.fetchurl {
@@ -129,6 +163,15 @@
         final: prev:
         let
           isLinux = final.stdenv.hostPlatform.isLinux;
+          isDarwin = final.stdenv.hostPlatform.isDarwin;
+          isiOS = final.stdenv.hostPlatform.isiOS;
+          isAndroid = final.stdenv.hostPlatform.isAndroid;
+          # macOS/iOS built on another OS (e.g. Linux): nixpkgs' own stdenv for them (cctools) can't
+          # be built there, only zig's
+          crossDarwin = isDarwin && !final.stdenv.buildPlatform.isDarwin;
+          # zig as CC everywhere: Linux (portable glibc), Android (NDK sysroot), macOS and iOS
+          # (SDKs as zig's libc, no Xcode needed)
+          useZig = isLinux || isDarwin;
 
           # Rebuild `pkg` with `portableStaticStdenv` as a self-contained static lib. Its own deps are
           # dropped: pass the ones needed via `.override` on `pkg` and re-add them with
@@ -145,13 +188,41 @@
           # Prebuilt upstream zig binary (runs on this set's host, i.e. the build machine when
           # used as `buildPackages.zig_glibc_2_28`), wrapped into our cc/bintools/stdenv.
           zig_glibc_2_28 = prev.callPackage ./zig {
-            zig = zig-overlay.packages.${prev.stdenv.hostPlatform.system}."0.17.1";
+            # Apple targets: zig built from source with a fix for its Mach-O linker (see
+            # zig/macho-bind-addend.patch); elsewhere the prebuilt upstream binary.
+            zig =
+              if prev.stdenv.targetPlatform.isDarwin then
+                final.zig-macho-fixed
+              else
+                zig-overlay.packages.${prev.stdenv.hostPlatform.system}."0.17.1";
+            macosSdk = final.macos-sdk-headers;
           };
 
-          # Host stdenv with zig as CC (Linux: glibc 2.28, ppc64le: 2.32, loongarch64: 2.36); plain stdenv on macOS.
+          # zig 0.17.1 binds consecutive pointers to the same (weak or imported) symbol with the
+          # first one's addend, e.g. `static const int *p[] = {d, d + 3}` in an inline function
+          # or template gets `{d, d}`: breaks boost's regex class lookup, among others.
+          zig-macho-fixed = prev.zig_0_17.overrideAttrs (old: {
+            patches = (old.patches or [ ]) ++ [
+              ./zig/macho-bind-addend.patch
+              # -flat_namespace (lldb's liblldb.dylib, see lldb_for_pwndbg/lldb.nix)
+              ./zig/macho-flat-namespace.patch
+              # The SDK's own (older) curses.h/zlib.h/... would shadow buildInputs' -isystem headers
+              ./zig/libc-include-after-isystem.patch
+            ];
+          });
+
+          # Host stdenv with zig as CC (Linux: glibc 2.28, ppc64le: 2.32, loongarch64: 2.36; Android;
+          # macOS; iOS).
           # Unlike `buildPackages.zig_glibc_2_28.stdenv`, build/host/target platforms are correct here.
           portableStdenv =
-            if isLinux then
+            if isDarwin then
+              # nixpkgs' darwin stdenvs add its apple-sdk to every build (for iOS built with its
+              # clang/cctools, which don't support iOS). zig is given its SDK as libc (macOS:
+              # `macos-sdk-headers`, iOS: ios/sdk.nix), so drop it.
+              (final.overrideCC final.stdenv final.buildPackages.zig_glibc_2_28.cc).override {
+                extraBuildInputs = [ ];
+              }
+            else if useZig then
               final.overrideCC final.stdenv final.buildPackages.zig_glibc_2_28.cc
             else
               final.stdenv;
@@ -164,18 +235,64 @@
           # Side effect: native builds formally become cross (host != build), same as `pkgsStatic`.
           # macOS: `pkgsStatic`'s stdenv (no musl there, just isStatic).
           portableStaticStdenv =
-            if isLinux then
+            if useZig then
               final.stdenvAdapters.makeStaticLibraries (
                 final.portableStdenv.override {
-                  hostPlatform = lib.systems.elaborate {
-                    inherit (final.stdenv.hostPlatform) config;
-                    gcc = final.stdenv.hostPlatform.gcc or { };
-                    isStatic = true;
-                  };
+                  hostPlatform = lib.systems.elaborate (
+                    {
+                      inherit (final.stdenv.hostPlatform) config;
+                      gcc = final.stdenv.hostPlatform.gcc or { };
+                      isStatic = true;
+                    }
+                    // lib.optionalAttrs isDarwin {
+                      inherit (final.stdenv.hostPlatform) darwinSdkVersion darwinMinVersion;
+                    }
+                    // lib.optionalAttrs isAndroid {
+                      inherit (final.stdenv.hostPlatform)
+                        androidSdkVersion
+                        androidNdkVersion
+                        useAndroidPrebuilt
+                        ;
+                    }
+                  );
                 }
               )
             else
               final.pkgsStatic.stdenv;
+
+          # macOS SDK headers (nixpkgs' apple-sdk source, a fixed-output fetch that works on any
+          # build platform); used for headers the iPhoneOS SDK leaves out.
+          macos-sdk-headers =
+            let
+              apple-sdk = "${prev.path}/pkgs/by-name/ap/apple-sdk";
+              versions = builtins.fromJSON (builtins.readFile "${apple-sdk}/metadata/versions.json");
+            in
+            final.buildPackages.callPackage "${apple-sdk}/common/fetch-sdk.nix" { } versions."14";
+
+          # debuginfod-zig builds with `zig build`; its stdenv (nixpkgs' default, cctools on macOS)
+          # is only the shell around it, which can't be built for macOS on another OS
+          # (overlay_flat merges debuginfod-zig's overlay with this one, so it isn't in `prev`)
+          libdebuginfod-zig-static =
+            let
+              orig = (debuginfod-zig.overlays.default final prev).libdebuginfod-zig-static;
+            in
+            if crossDarwin then orig.override { stdenv = final.portableStdenv; } else orig;
+
+          # macOS from another OS: nixpkgs' fixDarwinDylibNames is marked macOS-only, but all it runs
+          # is the target's install_name_tool (zig/bintools.nix: llvm-install-name-tool)
+          fixDarwinDylibNames =
+            if prev.stdenv.targetPlatform.isDarwin && !prev.stdenv.hostPlatform.isDarwin then
+              prev.fixDarwinDylibNames.overrideAttrs (old: {
+                meta = old.meta // {
+                  platforms = lib.platforms.unix;
+                };
+              })
+            else
+              prev.fixDarwinDylibNames;
+
+          # prebuilt CPython for gdb on iOS/Android
+          gdb-python-ios = final.callPackage ./ios/python.nix { };
+          gdb-python-android = final.callPackage ./android/python.nix { };
 
           liblldb_stub = prev.callPackage ./liblldb_stub { };
           libpython_loader_lldb = prev.callPackage ./libpython_loader_lldb { };
@@ -265,7 +382,28 @@
           });
 
           zlib-static = makeStatic prev.zlib;
-          zstd-static = makeStatic prev.zstd;
+          zstd-static =
+            if isiOS || isAndroid || crossDarwin then
+              # fixDarwinDylibNames (cctools) doesn't support iOS, and there are no dylibs to fix
+              # gnugrep/bash only end up in the zstdgrep/zstdless scripts; built for iOS/Android
+              # (or macOS on another OS) they'd need nixpkgs' own (non-zig) stdenv there, which
+              # doesn't work.
+              (makeStatic (
+                prev.zstd.override {
+                  fixDarwinDylibNames = null;
+                  inherit (final.buildPackages) gnugrep bashNonInteractive;
+                }
+              )).overrideAttrs
+                (old: {
+                  nativeBuildInputs = builtins.filter (p: p != null) old.nativeBuildInputs;
+                  # the programs (and their man pages) aren't built when cross-compiling to iOS;
+                  # only the library is used
+                  postInstall = (old.postInstall or "") + ''
+                    mkdir -p $bin $man
+                  '';
+                })
+            else
+              makeStatic prev.zstd;
           xz-static = makeStatic prev.xz;
           # gmp 6.3.0's longlong.h spells LoongArch's 128-bit type `__int128__`, which only GCC
           # accepts, not clang/zig (mpfr's copy of it already says `__int128`).
@@ -279,10 +417,43 @@
                 ];
               };
             }
+            # zig's assembler can't build gmp's arm64 asm as Mach-O ("ADR/ADRP relocations must
+            # be GOT relative")
+            // lib.optionalAttrs isDarwin {
+              configureFlags = (old.configureFlags or [ ]) ++ [ "--disable-assembly" ];
+            }
           );
           libipt-static = makeStatic prev.libipt;
           libiconv-static = makeStatic prev.libiconvReal;
-          ncurses-static = makeStatic prev.ncurses;
+          ncurses-static =
+            if isiOS || isAndroid then
+              (makeStatic prev.ncurses).overrideAttrs (old: {
+                # lib_baudrate.c includes <sys/ttydev.h> on Apple platforms, which the iPhoneOS SDK
+                # lacks (it's just the old B0..B115200 constants); take it from the macOS SDK.
+                env =
+                  (old.env or { })
+                  // lib.optionalAttrs isiOS {
+                    NIX_CFLAGS_COMPILE = toString [
+                      (old.env.NIX_CFLAGS_COMPILE or "")
+                      "-idirafter ${final.macos-sdk-headers}/usr/include"
+                    ];
+                  };
+                configureFlags = (old.configureFlags or [ ]) ++ [
+                  # No terminfo database on disk (Android has none; on iOS nixpkgs' default dirs don't
+                  # exist and what a jailbreak installs varies): only these terminals, compiled in.
+                  "--disable-database"
+                  "--disable-db-install"
+                  "--with-fallbacks=xterm-256color,xterm,xterm-color,screen-256color,screen,tmux-256color,tmux,vt100,dumb"
+                  # only the library is used (tset/reset and the tests call system(), unavailable on iOS)
+                  "--without-progs"
+                  "--without-tests"
+                ];
+                postInstall = (old.postInstall or "") + ''
+                  mkdir -p ''${!outputBin} ''${!outputMan}
+                '';
+              })
+            else
+              makeStatic prev.ncurses;
           expat-static = makeStatic prev.expat;
           nghttp2-static = makeStatic prev.nghttp2;
           mpfr-static = (makeStatic (prev.mpfr.override { gmp = final.gmp-static; })).overrideAttrs {
@@ -437,6 +608,41 @@
             overlay_flat
           ];
         };
+
+      # Jailbroken iOS (arm64), cross-compiled with zig against ios/sdk.nix.
+      # darwinSdkVersion picks nixpkgs' (macOS) apple-sdk, whose headers fill the iPhoneOS SDK's
+      # gaps (sys/ptrace.h, libproc.h, ...); the iPhoneOS SDK itself is ios/sdk.nix.
+      iosSystem = {
+        config = "aarch64-apple-ios";
+        darwinSdkVersion = "14.4";
+        darwinMinVersion = "15.0";
+      };
+      # Android (aarch64, Bionic), cross-compiled with zig against android/ndk-sysroot.nix.
+      androidSystem = {
+        config = "aarch64-unknown-linux-android";
+        androidSdkVersion = "29"; # Android 10
+        androidNdkVersion = "26";
+        useAndroidPrebuilt = false;
+      };
+      fun_pkgs_android =
+        system:
+        import (nixpkgsFor system) {
+          localSystem = system;
+          crossSystem = androidSystem;
+          overlays = [
+            overlay_flat
+          ];
+        };
+
+      fun_pkgs_ios =
+        system:
+        import (nixpkgsFor system) {
+          localSystem = system;
+          crossSystem = iosSystem;
+          overlays = [
+            overlay_flat
+          ];
+        };
     in
     {
       overlays.default = overlay_flat;
@@ -459,6 +665,10 @@
           wheel-lldb_dev-for-pwndbg = pkgs.wheel-lldb_dev-for-pwndbg;
 
           pkgsCross = pkgs.pkgsCross;
+          # iOS cross package set (zig + ios/sdk.nix), e.g. .#pkgsIos.gdb-for-pwndbg.312
+          pkgsIos = fun_pkgs_ios system;
+          # Android cross package set (zig + android/ndk-sysroot.nix), e.g. .#pkgsAndroid.gdb-for-pwndbg.312
+          pkgsAndroid = fun_pkgs_android system;
 
           libcurl-static = pkgs.libcurl-static;
           libpython_loader_lldb = pkgs.libpython_loader_lldb;

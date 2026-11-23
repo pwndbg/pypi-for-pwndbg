@@ -1,0 +1,15 @@
+--- a/gdbsupport/signals-state-save-restore.cc	2026-11-17 19:41:14
++++ b/gdbsupport/signals-state-save-restore.cc	2026-11-17 19:41:14
+@@ -62,6 +62,12 @@
+ 	 LD_PRELOAD a library that installs a signal handler early via
+ 	 __attribute__((constructor)), like libSegFault.so.  */
+       if (!quiet
++#ifdef __ANDROID__
++	  /* Android's dynamic linker installs debuggerd's crash handlers
++	     (SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE, SIGSEGV, ...) in
++	     every process, so these are expected.  */
++	  && false
++#endif
+ 	  && oldact->sa_handler != SIG_DFL
+ 	  && oldact->sa_handler != SIG_IGN)
+ 	{

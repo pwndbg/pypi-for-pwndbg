@@ -1,0 +1,77 @@
+--- a/src/link/MachO/dyld_info/bind.zig	2026-11-18 16:31:11
++++ b/src/link/MachO/dyld_info/bind.zig	2026-11-18 16:31:23
+@@ -174,13 +174,19 @@
+         var i: usize = 0;
+         while (i < entries.len) : (i += 1) {
+             const current = entries[i];
+-            if (target == null or !target.?.eql(current.target)) {
++            // A new run starts when the target or the addend changes: the addend has to
++            // be set again even for the same target (e.g. two pointers into one weak
++            // array, `{d, d + 3}`), or the second one is bound with the first's addend.
++            const new_target = target == null or !target.?.eql(current.target);
++            if (new_target or current.addend != addend) {
+                 switch (state) {
+                     .start => {},
+                     .bind_single => try doBind(writer),
+                     .bind_times_skip => try doBindTimesSkip(count, skip, writer),
+                 }
+                 state = .start;
++            }
++            if (new_target) {
+                 target = current.target;
+ 
+                 const sym = current.target.getSymbol(ctx).?;
+@@ -200,11 +206,10 @@
+                 try setSymbol(name, flags, writer);
+                 try setTypePointer(writer);
+                 try setDylibOrdinal(ordinal, writer);
+-
+-                if (current.addend != addend) {
+-                    addend = current.addend;
+-                    try setAddend(addend, writer);
+-                }
++            }
++            if (current.addend != addend) {
++                addend = current.addend;
++                try setAddend(addend, writer);
+             }
+ 
+             log.debug("{x}, {d}, {x}, {x}, {s}", .{ offset, count, skip, addend, @tagName(state) });
+@@ -429,13 +434,19 @@
+         var i: usize = 0;
+         while (i < entries.len) : (i += 1) {
+             const current = entries[i];
+-            if (target == null or !target.?.eql(current.target)) {
++            // A new run starts when the target or the addend changes: the addend has to
++            // be set again even for the same target (e.g. two pointers into one weak
++            // array, `{d, d + 3}`), or the second one is bound with the first's addend.
++            const new_target = target == null or !target.?.eql(current.target);
++            if (new_target or current.addend != addend) {
+                 switch (state) {
+                     .start => {},
+                     .bind_single => try doBind(writer),
+                     .bind_times_skip => try doBindTimesSkip(count, skip, writer),
+                 }
+                 state = .start;
++            }
++            if (new_target) {
+                 target = current.target;
+ 
+                 const sym = current.target.getSymbol(ctx).?;
+@@ -444,12 +455,11 @@
+ 
+                 try setSymbol(name, flags, writer);
+                 try setTypePointer(writer);
+-
+-                if (current.addend != addend) {
+-                    addend = current.addend;
+-                    try setAddend(addend, writer);
+-                }
+             }
++            if (current.addend != addend) {
++                addend = current.addend;
++                try setAddend(addend, writer);
++            }
+ 
+             log.debug("{x}, {d}, {x}, {x}, {s}", .{ offset, count, skip, addend, @tagName(state) });
+             log.debug("  => {x}", .{current.offset});

@@ -1,0 +1,21 @@
+--- a/gdb/darwin-nat.c	2026-11-17 16:58:40
++++ b/gdb/darwin-nat.c	2026-11-17 16:58:40
+@@ -54,6 +54,18 @@
+ #include <libproc.h>
+ #include <sys/syscall.h>
+ #include <spawn.h>
++#include <TargetConditionals.h>
++
++#if TARGET_OS_IPHONE
++/* libSystem on iOS exports posix_spawn_file_actions_addchdir_np, but the
++   SDK marks it unavailable.  Declare it under another name, bound to the
++   same symbol.  */
++extern "C" int gdb_posix_spawn_file_actions_addchdir_np
++  (posix_spawn_file_actions_t *, const char *)
++  __asm__ ("_posix_spawn_file_actions_addchdir_np");
++#define posix_spawn_file_actions_addchdir_np \
++  gdb_posix_spawn_file_actions_addchdir_np
++#endif
+ #include <fcntl.h>
+ #include "gdbsupport/buildargv.h"
+ #include "gdbsupport/scope-exit.h"

@@ -1,6 +1,7 @@
 {
   lib,
   stdenv,
+  portableStdenv,
   buildPackages,
   pkgsBuildHost,
   fetchFromGitHub,
@@ -43,12 +44,8 @@ let
   tblgen = pkgsBuildHost.callPackage ./tblgen.nix {
     inherit version monorepoSrc;
   };
-
-  # For macos we use normal llvm compiler
-  # For linux we need zig + forced glibc==2.28
-  stdenvOver = if stdenv.targetPlatform.isLinux then buildPackages.zig_glibc_2_28.stdenv else stdenv;
 in
-stdenvOver.mkDerivation (finalAttrs: {
+portableStdenv.mkDerivation (finalAttrs: {
   pname = "lldb";
   inherit version;
 
@@ -203,6 +200,11 @@ stdenvOver.mkDerivation (finalAttrs: {
   ]
   ++ lib.optionals stdenv.targetPlatform.isDarwin [
     (lib.cmakeBool "LLDB_USE_SYSTEM_DEBUGSERVER" true)
+
+    # FindCurses prefers a library named `curses`, which only the macOS SDK (SDKROOT, see
+    # zig/default.nix) has: its old ncurses 5.4 would be linked next to ncurses-static's libpanel.a
+    # (6.6, needs _nc_panelhook_sp). Take libncurses (ncurses-static) instead.
+    (lib.cmakeBool "CURSES_NEED_NCURSES" true)
 
     # lldb 23 ad-hoc signs the driver, but `xcrun codesign` does not exist in the
     # sandbox. CMAKE_CODESIGN is the command llvm_codesign runs, not a toggle, so

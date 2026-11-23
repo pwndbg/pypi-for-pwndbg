@@ -1,0 +1,16 @@
+--- a/src/Compilation.zig	2026-11-20 03:03:22
++++ b/src/Compilation.zig	2026-11-20 03:03:22
+@@ -6479,9 +6479,12 @@
+             try argv.append("-isystem");
+             try argv.append(try fs.path.join(arena, &.{ comp.dirs.zig_lib.path.?, "include" }));
+ 
++            // libc headers go after the user's -isystem directories (-idirafter), as with clang's
++            // own system include directories: a library given with -isystem (e.g. a newer ncurses
++            // or zlib) must win over the copy of its headers that ships in the libc / SDK.
+             try argv.ensureUnusedCapacity(comp.libc_include_dir_list.len * 2);
+             for (comp.libc_include_dir_list) |include_dir| {
+-                try argv.append("-isystem");
++                try argv.append("-idirafter");
+                 try argv.append(include_dir);
+             }
+ 

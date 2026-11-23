@@ -166,11 +166,15 @@ allowlist_dependencies = {
         "/usr/lib/libSystem.B.dylib",
         "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
         "/usr/lib/libc++.1.dylib",
+        # linked by zig along with CoreFoundation
+        "/usr/lib/libobjc.A.dylib",
     ],
     "aarch64-darwin": [
         "/usr/lib/libSystem.B.dylib",
         "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
         "/usr/lib/libc++.1.dylib",
+        # linked by zig along with CoreFoundation
+        "/usr/lib/libobjc.A.dylib",
     ],
 }[system]
 
