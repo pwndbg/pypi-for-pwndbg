@@ -703,6 +703,10 @@
           lldb_dev-for-pwndbg = pkgs.lldb_dev-for-pwndbg;
           wheel-lldb_dev-for-pwndbg = pkgs.wheel-lldb_dev-for-pwndbg;
 
+          # the (patched) zig every target is built with; runs on the build machine, so one
+          # derivation for all of them (cached on its own in CI, see .github/workflows)
+          zig = pkgs.buildPackages.zig_glibc_2_28.zig;
+
           pkgsCross = pkgs.pkgsCross // {
             # Gone from nixpkgs along with x86_64-darwin support (26.11); our macOS toolchain is zig
             # (see `replaceCrossStdenv`), which doesn't need nixpkgs' Darwin bootstrap. The flags

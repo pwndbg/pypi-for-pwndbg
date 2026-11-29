@@ -72,6 +72,8 @@ pytest -vvv tests/test_images.py -k "ubuntu_22.04"
 
 `.github/workflows/pypi.yml` cross-builds every target on `ubuntu-24.04-arm` (one matrix entry per `packages.aarch64-linux.pkgsCross.<target>`, macOS and linux-musl included; musl for gdb only). `build-gdb.yml` builds all Python versions of one target, `build-lldb.yml` only 310 (abi3).
 
+The patched zig (`packages.<system>.zig`) is the same derivation for every target. The `zig-cache` job builds it once and stores just its closure (~80 MB, a `file://` binary cache via `nix copy`) in the GitHub Actions cache under `zig-<drv hash>`; the build jobs restore it and `nix copy --no-check-sigs --from` it before building. Nothing else is cached. GitHub's cache is scoped per ref, so a tag run builds zig once (unless the default branch already has that key).
+
 ## Versioning and Releases
 
 Version format: `{upstream_version}.post{N}` (stable) or `{upstream_version}.dev{YYMMDD}` (dev).
