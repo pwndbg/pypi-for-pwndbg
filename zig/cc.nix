@@ -4,6 +4,8 @@
   zig,
   stdenv,
   makeWrapper,
+  # macOS: the Apple SDK whose frameworks/headers the wrapper uses (zig/default.nix)
+  darwinSdkroot ? null,
 }:
 let
   targetPrefix = lib.optionalString (
@@ -21,7 +23,7 @@ runCommand "zig-cc-${zig.version}"
 
     passthru = {
       isZig = true;
-      inherit targetPrefix;
+      inherit targetPrefix darwinSdkroot;
 
       # Read by cc-wrapper (with the wrapper's targetPlatform) to drop hardening flags
       # zig's clang rejects for that target; same idea as nixpkgs' clang.

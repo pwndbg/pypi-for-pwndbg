@@ -10,10 +10,14 @@
   python3,
   python3Packages,
   bintools,
-  darwin,
   llvm,
+  rcodesign,
+  buildPackages,
 }:
 let
+  # nuke-refs re-signs aarch64-darwin binaries with cctools' tools (Darwin-only); macOS binaries
+  # are signed below with rcodesign anyway
+  nukeRefs = buildPackages.nukeReferences.override { signingUtils = ""; };
   targetPrefix = lib.optionalString (
     stdenv.buildPlatform != stdenv.targetPlatform
   ) "${stdenv.targetPlatform.config}-";
@@ -54,7 +58,7 @@ let
       "armv7l-linux" = "manylinux_2_31_armv7l";
       "i686-linux" = "manylinux_2_28_i686";
 
-      "x86_64-darwin" = "macosx_10_13_x86_64";
+      "x86_64-darwin" = "macosx_11_0_x86_64"; # zig: macOS >= 11.0
       "aarch64-darwin" = "macosx_11_0_arm64";
     }
     .${stdenv.targetPlatform.system};
@@ -63,7 +67,7 @@ let
     runCommand "build-wheel"
       {
         nativeBuildInputs = [
-          nukeReferences
+          nukeRefs
           llvm
           python3
           python3Packages.setuptools
@@ -72,8 +76,10 @@ let
         ++ lib.optionals stdenv.hostPlatform.isLinux [
           patchelf
         ]
+        # llvm-install-name-tool/llvm-otool (from llvm) and rcodesign instead of cctools/sigtool,
+        # which only run on macOS
         ++ lib.optionals stdenv.hostPlatform.isDarwin [
-          darwin.cctools
+          rcodesign
         ];
         env.IS_LINUX = if stdenv.hostPlatform.isLinux then "1" else "0";
         env.BUILD_DEBUG_TARBALL = "0";
@@ -151,13 +157,16 @@ let
             chmod -R +w ./src/
 
             cp ${libpython_stub}/lib/libpython_stub.dylib ./src/lldb/native/
-            install_name_tool \
+            # whatever install name the build's libpython had (nixpkgs: store path, PBS: @rpath/...)
+            org_libpython=$(llvm-otool -L ./src/lldb/native/$lldb_python_so | awk '/libpython/ { print $1; exit }')
+            test -n "$org_libpython"
+            llvm-install-name-tool \
                 -change \
-                ${lldb_drv.python}/lib/libpython${lldb_drv.pythonVersion}.dylib \
+                "$org_libpython" \
                 '@loader_path/libpython_stub.dylib' \
                 ./src/lldb/native/$lldb_python_so
 
-            install_name_tool \
+            llvm-install-name-tool \
                 -id $lldb_python_so \
                 ./src/lldb/native/$lldb_python_so
 
@@ -167,21 +176,21 @@ let
             # liblldb's install_name carries the SOVERSION (major.minor), not the
             # full version, so match what the binary actually references -- same
             # name the Linux --replace-needed above uses.
-            install_name_tool \
+            llvm-install-name-tool \
                 -change \
                 '@rpath/liblldb.${lldbMajorMinorVersion}.dylib' \
                 "@executable_path/../lib/libpython_loader_lldb.dylib" \
                 ./src/lldb_for_pwndbg/_vendor/bin/lldb
 
             # extra patch libcurl.4.dylib
-            org_libcurl_path=$(otool -L ./src/lldb/native/$lldb_python_so | grep libcurl.4.dylib | awk '{print $1}')
+            org_libcurl_path=$(llvm-otool -L ./src/lldb/native/$lldb_python_so | grep libcurl.4.dylib | awk '{print $1}')
             cp $org_libcurl_path ./src/lldb/native/libcurl.4.dylib
 
-            install_name_tool \
+            llvm-install-name-tool \
                 -id "libcurl.4.dylib" \
                 ./src/lldb/native/libcurl.4.dylib
 
-            install_name_tool \
+            llvm-install-name-tool \
                 -change \
                 $org_libcurl_path \
                 "@loader_path/libcurl.4.dylib" \
@@ -190,13 +199,18 @@ let
             llvm-strip -S ./src/lldb/native/libcurl.4.dylib
             nuke-refs ./src/lldb/native/libcurl.4.dylib
 
+            # macOS: `process launch` expands the arguments through lldb-argdumper, looked up
+            # next to liblldb (Linux: lldb-server does that itself)
+            cp $LLDB_DIR/bin/lldb-argdumper ./src/lldb/native/
+            chmod +w ./src/lldb/native/lldb-argdumper
+
             # debug symbols
             cp -rf $LLDB_DIR/lib/liblldb*.dSYM ./src/lldb/native/$lldb_python_so.dSYM
             cp -rf $LLDB_DIR/bin/lldb.dSYM ./src/lldb_for_pwndbg/_vendor/lldb.dSYM
             chmod -R +w ./src/
         fi
 
-        # this file is unused
+        # symlink into the build tree (macOS gets a copy in native/ above)
         rm ./src/lldb/lldb-argdumper
 
         if [ "$BUILD_DEBUG_TARBALL" -eq 1 ]; then
@@ -232,6 +246,28 @@ let
 
             llvm-strip -S ./src/lldb/native/libpython_stub.dylib
             nuke-refs ./src/lldb/native/libpython_stub.dylib
+
+            llvm-strip ./src/lldb/native/lldb-argdumper
+            nuke-refs ./src/lldb/native/lldb-argdumper
+
+            # llvm-install-name-tool/llvm-strip leave the string tables 4-byte aligned, which dyld
+            # rejects in dylibs; they (and nuke-refs) also invalidate the signatures, and arm64
+            # macOS refuses to load unsigned code: realign, then re-sign everything ad-hoc
+            python3 ${../macho-align-strtab.py} \
+                ./src/lldb_for_pwndbg/_vendor/bin/lldb \
+                ./src/lldb_for_pwndbg/_vendor/lib/libpython_loader_lldb.dylib \
+                ./src/lldb/native/$lldb_python_so \
+                ./src/lldb/native/libpython_stub.dylib \
+                ./src/lldb/native/libcurl.4.dylib \
+                ./src/lldb/native/lldb-argdumper
+            for f in ./src/lldb_for_pwndbg/_vendor/bin/lldb \
+                     ./src/lldb_for_pwndbg/_vendor/lib/libpython_loader_lldb.dylib \
+                     ./src/lldb/native/$lldb_python_so \
+                     ./src/lldb/native/libpython_stub.dylib \
+                     ./src/lldb/native/libcurl.4.dylib \
+                     ./src/lldb/native/lldb-argdumper; do
+                rcodesign sign "$f"
+            done
         fi
 
         python3 ${./verify.py} ${stdenv.targetPlatform.system} ./src/lldb_for_pwndbg/_vendor/bin/lldb
@@ -239,6 +275,9 @@ let
             python3 ${./verify.py} ${stdenv.targetPlatform.system} ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
         fi
         python3 ${./verify.py} ${stdenv.targetPlatform.system} ./src/lldb/native/$lldb_python_so
+        if [ "$IS_LINUX" -eq 0 ]; then
+            python3 ${./verify.py} ${stdenv.targetPlatform.system} ./src/lldb/native/lldb-argdumper
+        fi
 
         python3 setup.py bdist_wheel --py-limited-api $MIN_PY_VERSION
         mv dist/*.whl $out/$WHEEL_OUT_NAME.whl

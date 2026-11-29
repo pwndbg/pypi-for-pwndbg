@@ -33,13 +33,18 @@ let
 
     passthru = {
       inherit pythonVersion;
+      # for build tools: LLDB's cmake (FindPython3 next to these headers/libpython) and its
+      # get-python-config.py (python3.X paths; with --stable-abi otherwise the same on Linux and
+      # macOS), so the same version, running on the build machine
+      pythonOnBuildForHost =
+        buildPackages."python${lib.versions.major version}${lib.versions.minor version}";
       # gdb's configure runs `<python> <srcdir>/python/python-config.py --includes|--ldflags|
       # --exec-prefix`; for cross builds that may be a script answering for the host python.
-      pythonOnBuildForHost.interpreter = pythonConfig;
+      inherit gdbPythonConfig;
     };
   };
 
-  pythonConfig = buildPackages.writeShellScript "python-config-${pythonVersion}" ''
+  gdbPythonConfig = buildPackages.writeShellScript "python-config-${pythonVersion}" ''
     case "$2" in
       --includes) echo "-I${python}/include/python${pythonVersion}" ;;
       --ldflags) echo "-L${python}/lib -lpython${pythonVersion}" ;;

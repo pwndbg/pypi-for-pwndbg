@@ -44,8 +44,8 @@
           }
         ));
       # macOS: prebuilt CPython from python-build-standalone (CPython can't be cross-built for
-      # macOS, and gdb only needs headers + libpython), see gdb_for_pwndbg/python-pbs.nix
-      gdbPython =
+      # macOS; gdb/lldb only need headers + libpython), see python_pbs/
+      targetPython =
         pkgs: v: if pkgs.stdenv.hostPlatform.isDarwin then pkgs.python-pbs.${v} else pkgs."python${v}";
 
       fun_gdb =
@@ -53,7 +53,7 @@
         (lib.genAttrs pythonVersions (
           v:
           pkgs.callPackage ./gdb_for_pwndbg/gdb.nix {
-            python3 = gdbPython pkgs v;
+            python3 = targetPython pkgs v;
             version = "18.1";
             pypiVersion = "18.1.0.post3";
             src = pkgs.fetchurl {
@@ -67,7 +67,7 @@
         (lib.genAttrs pythonVersions (
           v:
           pkgs.callPackage ./gdb_for_pwndbg/gdb.nix {
-            python3 = gdbPython pkgs v;
+            python3 = targetPython pkgs v;
             version = "18.0";
             pypiVersion = "18.0.0.dev251227";
             src = pkgs.fetchgit {
@@ -93,7 +93,7 @@
         (lib.genAttrs pythonVersions (
           v:
           pkgs.callPackage ./lldb_for_pwndbg/lldb.nix {
-            python3 = pkgs."python${v}";
+            python3 = targetPython pkgs v;
             version = "23.1.0";
             pypiVersion = "23.1.0.post2";
             monorepoSrc = pkgs.fetchFromGitHub {
@@ -110,7 +110,7 @@
         (lib.genAttrs pythonVersions (
           v:
           pkgs.callPackage ./lldb_for_pwndbg/lldb.nix {
-            python3 = pkgs."python${v}";
+            python3 = targetPython pkgs v;
             version = "23.0.0git";
             pypiVersion = "23.0.0.dev260209";
             monorepoSrc = pkgs.fetchFromGitHub {
@@ -183,13 +183,13 @@
             };
           });
 
-          # python-build-standalone for macOS (see `gdbPython`)
+          # python-build-standalone for macOS (see `targetPython`)
           python-pbs =
             let
               arch = final.stdenv.hostPlatform.parsed.cpu.name;
               pbs =
                 tag: version: sha256:
-                final.callPackage ./gdb_for_pwndbg/python-pbs.nix {
+                final.callPackage ./python_pbs {
                   pythonVersion = lib.versions.majorMinor version;
                   inherit version;
                   sha256 = sha256.${arch};
@@ -338,8 +338,84 @@
             }
           );
           libipt-static = makeStatic prev.libipt;
-          libiconv-static = makeStatic prev.libiconvReal;
-          ncurses-static = makeStatic prev.ncurses;
+          # GNU libiconv for whoever depends on it (also via libxml2-static, e.g. lldb):
+          # - iconv.h via `-I`: zig puts its own libc headers before cc-wrapper's `-isystem` dirs,
+          #   and they have an iconv.h (glibc's / macOS's: iconv_open, not libiconv_open). In its
+          #   own dir, as clang drops a `-I` that is also given as `-isystem`.
+          # - `-liconv` as a compiler link flag: nixpkgs' hook puts it into NIX_LDFLAGS, which
+          #   cc-wrapper passes on as `-Wl,-liconv`; zig's Mach-O linker rejects `-l` there
+          libiconv-static = (makeStatic prev.libiconvReal).overrideAttrs (old: {
+            postInstall = (old.postInstall or "") + ''
+              mkdir $out/include/gnu-iconv
+              mv $out/include/iconv.h $out/include/gnu-iconv/
+            '';
+            setupHooks = [
+              (prev.path + "/pkgs/build-support/setup-hooks/role.bash")
+              (prev.writeText "libiconv-setup-hook.sh" ''
+                if [ -z "''${dontAddExtraLibs-}" ]; then
+                    getHostRole
+                    export NIX_CFLAGS_COMPILE''${role_post}+=" -I@out@/include/gnu-iconv"
+                    export NIX_CFLAGS_LINK''${role_post}+=" -liconv"
+                fi
+              '')
+            ];
+          });
+          # Terminal descriptions compiled into the library (`--with-fallbacks`), for systems
+          # without a terminfo database (minimal containers, ...). The database on disk (the
+          # FHS/NixOS dirs nixpkgs configures for static builds, $TERMINFO, ~/.terminfo) is still
+          # searched first: e.g. kitty/ghostty set TERM=xterm-kitty/xterm-ghostty and ship their
+          # own entries, which ncurses has only as `kitty`/`ghostty`.
+          ncurses-static = (makeStatic prev.ncurses).overrideAttrs (old: {
+            configureFlags = old.configureFlags ++ [
+              "--with-fallbacks=${
+                lib.concatStringsSep "," [
+                  "xterm"
+                  "xterm-256color"
+                  "xterm-color"
+                  "xterm-direct"
+                  "screen"
+                  "screen-256color"
+                  "tmux"
+                  "tmux-256color"
+                  "linux"
+                  "vt100"
+                  "vt102"
+                  "vt220"
+                  "ansi"
+                  "dumb"
+                  "rxvt"
+                  "rxvt-256color"
+                  "alacritty"
+                  "foot"
+                  "wezterm"
+                  "kitty"
+                  "ghostty"
+                  "contour"
+                  "st-256color"
+                  "putty"
+                  "putty-256color"
+                  "konsole"
+                  "konsole-256color"
+                  "gnome"
+                  "gnome-256color"
+                  "vte"
+                  "vte-256color"
+                  "iterm"
+                  "iterm2"
+                  "nsterm" # also nsterm-256color, an alias
+                  "mintty"
+                  "cygwin"
+                ]
+              }"
+              # the fallback entries are generated with the build machine's tic/infocmp
+              "--with-tic-path=${final.buildPackages.ncurses}/bin/tic"
+              "--with-infocmp-path=${final.buildPackages.ncurses}/bin/infocmp"
+              # only the libraries are used (no tic/tput/..., no terminfo files in $out)
+              "--without-progs"
+              "--without-tests"
+              "--disable-db-install"
+            ];
+          });
           expat-static = makeStatic prev.expat;
           nghttp2-static = makeStatic prev.nghttp2;
           mpfr-static = (makeStatic (prev.mpfr.override { gmp = final.gmp-static; })).overrideAttrs {
@@ -416,6 +492,40 @@
                       "no-engine"
                       "no-dso"
                     ];
+
+                    # Default CA locations (curl uses them, `--with-ca-fallback`) for systems
+                    # without Nix: nixpkgs' patch points at /etc/ssl/certs/ca-certificates.crt
+                    # (Linux) / the Nix profile (macOS), and the default dir is in the Nix store.
+                    # One file, but the dir may be a `:`-separated list of hashed cert dirs:
+                    # - file: RHEL 7/8 (no hashed dir there), also RHEL 9, Fedora, Amazon Linux
+                    # - /etc/ssl/certs: Debian, Ubuntu, Arch, openSUSE, Fedora, Amazon Linux 2023
+                    # - .../directory-hash: RHEL 9
+                    # - macOS: the system bundle
+                    # NIX_SSL_CERT_FILE, SSL_CERT_FILE, SSL_CERT_DIR still take precedence.
+                    postPatch =
+                      (old.postPatch or "")
+                      + (
+                        let
+                          file =
+                            if final.stdenv.hostPlatform.isDarwin then
+                              "/etc/ssl/cert.pem"
+                            else
+                              "/etc/pki/tls/certs/ca-bundle.crt";
+                          dirs = [
+                            "/etc/ssl/certs"
+                          ]
+                          ++ lib.optionals final.stdenv.hostPlatform.isLinux [
+                            "/etc/pki/ca-trust/extracted/pem/directory-hash"
+                          ];
+                        in
+                        ''
+                          sed -i include/internal/common.h \
+                            -e 's|^#define X509_CERT_FILE "/[^"]*"$|#define X509_CERT_FILE "${file}"|' \
+                            -e 's|^#define X509_CERT_DIR OPENSSLDIR "/certs"$|#define X509_CERT_DIR "${lib.concatStringsSep ":" dirs}"|'
+                          grep -q '^#define X509_CERT_FILE "${file}"$' include/internal/common.h
+                          grep -q '^#define X509_CERT_DIR "${lib.concatStringsSep ":" dirs}"$' include/internal/common.h
+                        ''
+                      );
                   }
                   // lib.optionalAttrs isLinux {
                     configureScript =
@@ -426,9 +536,20 @@
                       else
                         old.configureScript;
                   }
+                  # nixpkgs 26.11 dropped this one from its platform table (x86_64-darwin)
+                  // lib.optionalAttrs (final.stdenv.hostPlatform.isDarwin && final.stdenv.hostPlatform.isx86_64) {
+                    configureScript = "./Configure darwin64-x86_64-cc";
+                  }
                 );
             in
-            (makeStatic prev.openssl).overrideAttrs noEngine;
+            (makeStatic (
+              prev.openssl.override {
+                # it re-signs aarch64-darwin binaries with cctools' tools (Darwin-only); static
+                # archives need no signature
+                removeReferencesTo = final.buildPackages.removeReferencesTo.override { signingUtils = ""; };
+              }
+            )).overrideAttrs
+              noEngine;
 
           libcurl-static =
             let
@@ -465,11 +586,16 @@
               # NOTE: On macOS, using fully static libcurl with LLDB fails for unknown reasons.
               # LLDB crashes or fails to link — possibly missing Apple SDK frameworks
               # (e.g. Security, CoreFoundation) that aren't pulled in transitively,
-              # or libcurl.pc missing required flags. Using dynamic curl with static deps for now.
-              (prev.curl.override args).overrideAttrs {
+              # or libcurl.pc missing required flags. Using dynamic curl with static deps for now
+              # (built with zig like everything else).
+              (prev.curl.override (args // { stdenv = final.portableStdenv; })).overrideAttrs (old: {
                 inherit propagatedBuildInputs;
                 buildInputs = [ ];
-              };
+                # Verify certificates with the system trust store (SecTrust: Keychain, MDM, trust
+                # settings), not only the bundle in /etc/ssl/cert.pem (see openssl-static). It is
+                # on whenever the application sets no CA file/path, as LLVM's debuginfod client.
+                configureFlags = old.configureFlags ++ [ "--with-apple-sectrust" ];
+              });
 
           gdb-for-pwndbg = fun_gdb final;
           wheel-gdb-for-pwndbg = fun_gdb_wheel final "gdb-for-pwndbg";

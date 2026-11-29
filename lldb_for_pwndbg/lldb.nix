@@ -1,7 +1,7 @@
 {
   lib,
   stdenv,
-  buildPackages,
+  portableStdenv,
   pkgsBuildHost,
   fetchFromGitHub,
 
@@ -43,12 +43,9 @@ let
   tblgen = pkgsBuildHost.callPackage ./tblgen.nix {
     inherit version monorepoSrc;
   };
-
-  # For macos we use normal llvm compiler
-  # For linux we need zig + forced glibc==2.28
-  stdenvOver = if stdenv.targetPlatform.isLinux then buildPackages.zig_glibc_2_28.stdenv else stdenv;
 in
-stdenvOver.mkDerivation (finalAttrs: {
+# zig: Linux with forced glibc==2.28, macOS 11.0 (also cross-built from Linux)
+portableStdenv.mkDerivation (finalAttrs: {
   pname = "lldb";
   inherit version;
 
@@ -103,13 +100,19 @@ stdenvOver.mkDerivation (finalAttrs: {
 
   # See: https://github.com/ziglang/zig-bootstrap/commit/451966c163c7a2e9769d62fd77585af1bc9aca4b
   # See: https://github.com/ziglang/zig/issues/18804#issue-2116892765
-  postPatch = ''
-    chmod -R a+w ../
-    sed -i 's@add_clang_subdirectory(clang-shlib)@@g' ./clang/tools/CMakeLists.txt
+  postPatch =
+    # zig's Mach-O linker has no -sectcreate; the driver's embedded Info.plist only gives the
+    # binary a bundle identity, which lldb doesn't need with the system debugserver
+    lib.optionalString stdenv.targetPlatform.isDarwin ''
+      sed -i '/-sectcreate,__TEXT,__info_plist/d' lldb/tools/driver/CMakeLists.txt
+    ''
+    + ''
+      chmod -R a+w ../
+      sed -i 's@add_clang_subdirectory(clang-shlib)@@g' ./clang/tools/CMakeLists.txt
 
-    # others steps must execute from llvm directory
-    cd llvm;
-  '';
+      # others steps must execute from llvm directory
+      cd llvm;
+    '';
 
   nativeBuildInputs = [
     cmake
@@ -119,8 +122,16 @@ stdenvOver.mkDerivation (finalAttrs: {
     pkg-config
   ];
 
-  # since py3.14 probably this is required for cross compilation
-  env._PYTHON_PROJECT_BASE = "${python3}";
+  env = {
+    # since py3.14 probably this is required for cross compilation
+    _PYTHON_PROJECT_BASE = "${python3}";
+  }
+  // lib.optionalAttrs stdenv.targetPlatform.isDarwin {
+    # zig finds frameworks only through -F (zig/default.nix), so the SDK's framework headers
+    # aren't system headers, and in C++ their `CF_ENUM`s trip clang's default-error
+    # -Welaborated-enum-base (silenced in system headers)
+    NIX_CFLAGS_COMPILE = "-Wno-error=elaborated-enum-base";
+  };
 
   buildInputs = [
     zlib-static
@@ -204,6 +215,10 @@ stdenvOver.mkDerivation (finalAttrs: {
   ++ lib.optionals stdenv.targetPlatform.isDarwin [
     (lib.cmakeBool "LLDB_USE_SYSTEM_DEBUGSERVER" true)
 
+    # CoreFoundation, Foundation, Security, ... from the SDK zig uses; cmake's setup hook only
+    # picks up -F from NIX_CFLAGS_COMPILE, not from inside the cc wrapper (no SDKROOT cross)
+    (lib.cmakeFeature "CMAKE_FRAMEWORK_PATH" "${portableStdenv.cc.cc.darwinSdkroot}/System/Library/Frameworks")
+
     # lldb 23 ad-hoc signs the driver, but `xcrun codesign` does not exist in the
     # sandbox. CMAKE_CODESIGN is the command llvm_codesign runs, not a toggle, so
     # point it at a no-op; the identity itself cannot be cleared, as the driver's
@@ -224,8 +239,8 @@ stdenvOver.mkDerivation (finalAttrs: {
 
   installPhase =
     (lib.optionalString stdenv.targetPlatform.isDarwin ''
-      find ./bin/ -type f -exec dsymutil {} \;
-      find ./lib/ -type f -name "*.dylib" -exec dsymutil {} \;
+      find ./bin/ -type f -exec ${portableStdenv.cc.targetPrefix}dsymutil {} \;
+      find ./lib/ -type f -name "*.dylib" -exec ${portableStdenv.cc.targetPrefix}dsymutil {} \;
     '')
     + ''
       mkdir $out

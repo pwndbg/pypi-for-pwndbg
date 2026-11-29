@@ -149,6 +149,10 @@ let
             llvm-strip ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
             nuke-refs ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
         else
+            # llvm-install-name-tool/llvm-strip leave the string table 4-byte aligned (dyld
+            # rejects that in dylibs, so far tolerates it in executables)
+            python3 ${../macho-align-strtab.py} ./src/gdb_for_pwndbg/_vendor/bin/gdb
+
             # install_name_tool, llvm-strip and nuke-refs invalidate the signature.
             # Re-sign ad-hoc with the debugger entitlement, so that gdb can get the
             # task port of the inferior (task_for_pid) without root.

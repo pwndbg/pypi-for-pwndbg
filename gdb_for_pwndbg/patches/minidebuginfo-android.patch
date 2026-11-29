@@ -1,0 +1,33 @@
+--- a/gdb/symtab.c	2026-11-18 12:28:19
++++ b/gdb/symtab.c	2026-11-18 12:28:19
+@@ -1162,9 +1162,12 @@
+   if (bfd_section_size (first) != bfd_section_size (second))
+     return false;
+ 
+-  /* In-memory addresses may start at a different offset, relativize them.  */
+-  if (bfd_section_vma (first) - bfd_get_start_address (first->owner)
+-      != bfd_section_vma (second) - bfd_get_start_address (second->owner))
++  /* In-memory addresses may start at a different offset, relativize them.
++     The same address matches as is: a separate debug file's entry point
++     isn't always kept (Android's MiniDebugInfo in .gnu_debugdata has 0).  */
++  if (bfd_section_vma (first) != bfd_section_vma (second)
++      && (bfd_section_vma (first) - bfd_get_start_address (first->owner)
++	  != bfd_section_vma (second) - bfd_get_start_address (second->owner)))
+     return false;
+ 
+   if (bfd_section_name (first) == nullptr
+--- a/gdb/symfile.c	2026-11-18 12:28:19
++++ b/gdb/symfile.c	2026-11-18 12:28:19
+@@ -573,7 +573,11 @@
+ 
+ 	     For the sections `.bss' and `.sbss' see addr_section_name.  */
+ 
+-	  if (!(sect_name == ".gnu.liblist"
++	  /* MiniDebugInfo (.gnu_debugdata, see minidebug.c) only has the
++	     sections its symbols are in: Android's keeps .text, .symtab and
++	     .debug_frame.  */
++	  if (!(startswith (bfd_get_filename (abfd), ".gnu_debugdata for ")
++		|| sect_name == ".gnu.liblist"
+ 		|| sect_name == ".gnu.conflict"
+ 		|| (sect_name == ".bss"
+ 		    && i > 0

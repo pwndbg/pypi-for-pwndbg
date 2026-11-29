@@ -51,6 +51,8 @@ portableStdenv.mkDerivation (finalAttrs: {
     ./patches/enable-silent.patch
     ./patches/darwin-target-match.patch
     ./patches/enable-debuginfod.patch
+    # Android's MiniDebugInfo (.gnu_debugdata): entry point 0 and only some sections
+    ./patches/minidebuginfo-android.patch
   ]
   # Native aarch64-darwin support (Can Acar's "[PATCH 00/15] GDB: Initial AArch64-Darwin support",
   # https://inbox.sourceware.org/gdb-patches/20251029200227.91464-1-canacar@imcan.dev/), rebased
@@ -81,6 +83,8 @@ portableStdenv.mkDerivation (finalAttrs: {
   ];
 
   buildInputs = [
+    # its setup hook adds `-I` + `-liconv` (see flake.nix)
+    libiconv-static
     gmp-static
     mpfr-static
     libipt-static
@@ -116,14 +120,6 @@ portableStdenv.mkDerivation (finalAttrs: {
     ++ lib.optionals stdenv.targetPlatform.isDarwin [
     ]
   );
-
-  env.CPPFLAGS = builtins.concatStringsSep " " ([
-    "-I${libiconv-static}/include"
-  ]);
-
-  env.LDFLAGS = builtins.concatStringsSep " " ([
-    "-L${libiconv-static}/lib"
-  ]);
 
   preConfigure = ''
     # source-highlight/guile are probed with `AC_PATH_PROG(..., pkg-config)`, which misses the
@@ -170,7 +166,8 @@ portableStdenv.mkDerivation (finalAttrs: {
 
     "--disable-sim"
     "--disable-inprocess-agent"
-    "--with-python=${python3.pythonOnBuildForHost.interpreter}"
+    # python-pbs (macOS): a script standing in for python-config, see python_pbs/
+    "--with-python=${python3.gdbPythonConfig or python3.pythonOnBuildForHost.interpreter}"
     "--with-debuginfod=yes"
   ];
 

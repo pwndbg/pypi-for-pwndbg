@@ -48,10 +48,15 @@ nix build '.#lldb-for-pwndbg.312'
 nix fmt
 ```
 
-For cross-compilation (Linux targets built on aarch64):
+For cross-compilation (all targets can be built on aarch64-linux, macOS included):
 ```bash
 nix build '.#packages.aarch64-linux.pkgsCross.gnu64.wheel-gdb-for-pwndbg.312'
+nix build '.#packages.aarch64-linux.pkgsCross.aarch64-darwin.wheel-gdb-for-pwndbg.312'
+nix build '.#packages.aarch64-linux.pkgsCross.x86_64-darwin.wheel-lldb-for-pwndbg.312'
 ```
+`pkgsCross.x86_64-darwin` is defined in `flake.nix` (nixpkgs 26.11 dropped x86_64-darwin and its
+example); it sets `allowDeprecatedx86_64Darwin = "force"` and `allowUnsupportedSystem` for that
+package set only. There is no native `packages.x86_64-darwin` anymore.
 
 ## Tests
 
@@ -78,15 +83,17 @@ Releases are triggered by pushing git tags:
 ### Build pipeline per package
 
 1. **`gdb_for_pwndbg/gdb.nix`** / **`lldb_for_pwndbg/lldb.nix`**: Builds the debugger binary from source.
-   - On **Linux**: uses Zig as CC (via `zig/`) to enforce glibc 2.28 compatibility; links all dependencies statically except glibc itself. All the `*-static` dependencies (ncurses, libxml2, openssl, curl, expat, libedit, …) are defined in the `overlay` in `flake.nix`, each rebuilt with the zig glibc 2.28 stdenv.
-   - On **macOS**: uses normal LLVM/clang.
+   - Everything is compiled with Zig as CC (via `zig/`, stdenvs `portableStdenv` / `portableStaticStdenv` in `flake.nix`): on **Linux** it enforces glibc 2.28 (2.32 ppc64le, 2.36 loongarch64) and links all dependencies statically except glibc itself; on **macOS** it targets macOS 11.0 with zig's own libSystem stubs and a statically linked libc++. All the `*-static` dependencies (ncurses, libxml2, openssl, curl, expat, libedit, …) are defined in the `overlay` in `flake.nix`.
+   - **macOS is also cross-built from Linux**: `replaceCrossStdenv` (nixpkgs config, `flake.nix`) swaps nixpkgs' darwin cross stdenv (clang + cctools + apple-sdk, which doesn't even evaluate on Linux) for the zig one. The same zig toolchain is used for native macOS builds.
+   - **Python on macOS** comes from python-build-standalone (`python_pbs/`, `targetPython` in `flake.nix`), not nixpkgs: CPython can't be cross-built for macOS and only headers + libpython are needed. gdb gets a script standing in for python-config (`gdbPythonConfig`); LLDB's cmake uses a build-machine Python of the same version (`pythonOnBuildForHost`).
    - **LLDB** is built so libpython is *not* hard-linked: on Linux it links with `-Wl,-z,lazy` and replaces the `liblldb.so` NEEDED entry, on macOS it links against `libpython_stub` with `-flat_namespace -undefined dynamic_lookup`. The real libpython is supplied at runtime by the loader shim (see below). This is what makes the single `abi3` wheel work across Python versions.
 
 2. **`gdb_for_pwndbg/wheel.nix`** / **`lldb_for_pwndbg/wheel.nix`**: Wraps the built binary into a Python wheel.
    - Copies the binary into `src/<pkg>/_vendor/bin/`.
-   - **GDB**: uses `patchelf`/`install_name_tool` to point at `libpython` resolved from the venv's `lib/` directory (`$ORIGIN/../../../../../../lib`, 6 levels up in the installed wheel path).
+   - **GDB**: uses `patchelf` / `llvm-install-name-tool` to point at `libpython` resolved from the venv's `lib/` directory (`$ORIGIN/../../../../../../lib`, 6 levels up in the installed wheel path).
    - **LLDB**: bundles `libpython_loader_lldb` + `liblldb_stub` (Linux) or `libpython_stub` (macOS) into `_vendor/lib/` and patches the binary to `--add-needed`/replace-needed the loader shim instead of a concrete libpython. Emits an `abi3` wheel (`...-<minpy>-abi3-...`).
    - Strips Nix store references with `nuke-refs`.
+   - **macOS**: only llvm tools (`llvm-install-name-tool`, `llvm-otool`, `llvm-strip`) and `rcodesign`, since cctools/sigtool only run on macOS. `macho-align-strtab.py` re-aligns the string tables the llvm tools leave 4-byte aligned (dyld rejects such dylibs: "mis-aligned LINKEDIT string pool"), then everything is re-signed ad-hoc with `rcodesign` (gdb with `gdb.entitlements`). The LLDB wheel also ships `lldb-argdumper` next to liblldb (macOS `process launch` needs it for shell expansion).
    - Runs `verify.py` to assert no forbidden dynamic dependencies remain.
    - Calls `python3 setup.py bdist_wheel` to produce the `.whl`.
 
@@ -107,11 +114,22 @@ These tiny single-`.c` derivations (each with a `default.nix`) implement the "on
 
 ### `zig/` directory
 
-Custom Nix derivations that create a Zig-based cross-compilation toolchain. Used as a drop-in stdenv to compile all static dependencies with glibc 2.28 as minimum.
+Custom Nix derivations that create a Zig-based toolchain (cc-wrapper + bintools-wrapper + stdenv) for every target. zig is nixpkgs' `zig_0_17` built from source with patches in `zig/patches/` for its Mach-O linker (`macho-bind-addend.patch`: per-entry bind addends, else boost.regex in source-highlight makes gdb abort at startup; `macho-flat-namespace.patch`: `-flat_namespace`, needed by LLDB).
+
+macOS specifics (`zig/default.nix`):
+- bintools are llvm tools (`zig/bintools-darwin.nix`), no libc / apple-sdk in the wrappers;
+- frameworks (`-F`) and headers zig lacks (`-idirafter`, e.g. `mach/mach_vm.h`) come from the raw Apple SDK (`apple-sdk.src`), plus `libobjc.tbd` (re-exported by CoreFoundation); the SDK path is exposed as `stdenv.cc.cc.darwinSdkroot` (LLDB passes it as `CMAKE_FRAMEWORK_PATH`);
+- zig's own libc headers are searched before the packages' `-isystem` dirs (and clang drops a `-I` that is also given as `-isystem`), hence libiconv-static's setup hook adds `-I` for a separate `include/gnu-iconv` dir.
+
+Other overlay workarounds for macOS targets: `fixDarwinDylibNames` meta, `zstd-static` (no host grep), `openssl-static` (`darwin64-x86_64-cc`, no re-signing), `gmp-static` on x86_64-darwin (`--disable-assembly`: zig rejects its 1-byte branch relocations), curl `--with-apple-sectrust`.
 
 ### `verify.py` (in each package)
 
 Sanity-checks the built binary's dynamic dependencies against a strict allowlist (only glibc system libraries + the correct `libpython`). Fails the Nix build if any unexpected `.so`/`.dylib` dependency is found.
+
+### Runtime lookups of the static libraries
+
+Documented for users in `README.md` ("Runtime lookups"): OpenSSL's default CA file/dirs are set in `openssl-static`'s `postPatch` (Linux: `/etc/pki/tls/certs/ca-bundle.crt` + hashed `/etc/ssl/certs`, `/etc/pki/ca-trust/extracted/pem/directory-hash`; macOS: `/etc/ssl/cert.pem`, plus SecTrust in curl); `ncurses-static` has terminfo entries compiled in (`--with-fallbacks`) behind the on-disk database. LLDB shows debuginfod failures only with `log enable -v lldb symbol`.
 
 ### `gdb_for_pwndbg/patches/` / `lldb_for_pwndbg/patches/`
 
@@ -125,9 +143,11 @@ To update upstream versions, edit `flake.nix`:
 
 Update `version`, `pypiVersion`, and the `src` hash (use `nix-prefetch-url` or `nix-prefetch-git`).
 
+python-build-standalone versions/hashes for macOS (aarch64 + x86_64) are in `python-pbs` in `flake.nix` (3.10 only exists up to release `20261009`).
+
 ## Supported targets
 
 - Linux glibc ≥ 2.28: x86_64, aarch64, s390x, i686
 - Linux glibc ≥ 2.31: armv7l · ≥ 2.32: powerpc64le · ≥ 2.36: loongarch64 · ≥ 2.39: riscv64
-- macOS: x86_64, aarch64
+- macOS ≥ 11.0: x86_64, aarch64
 - **Not** supported: linux-musl, Windows

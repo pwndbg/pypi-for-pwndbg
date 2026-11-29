@@ -89,7 +89,10 @@ let
 
   cc = wrapCCWith (
     {
-      cc = callPackage ./cc.nix { inherit zig; };
+      cc = callPackage ./cc.nix {
+        inherit zig;
+        darwinSdkroot = if targetPlatform.isDarwin then sdkroot else null;
+      };
       inherit bintools;
       extraPackages = [ ];
       nixSupport.cc-cflags = [
