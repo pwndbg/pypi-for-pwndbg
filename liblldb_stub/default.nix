@@ -2,11 +2,10 @@
   stdenv,
   portableStdenv,
   patchelf,
-  darwin,
   lib,
   llvmVersion ? "XX.X",
 }:
-# Linux: zig + glibc 2.28 (portable across old distros), macOS: normal stdenv
+# zig: Linux with glibc 2.28 (portable across old distros), macOS 11.0
 portableStdenv.mkDerivation {
   pname = "liblldb_stub";
   version = llvmVersion;
@@ -16,9 +15,8 @@ portableStdenv.mkDerivation {
   # Single C file, no configure/make needed
   dontUnpack = true;
 
-  nativeBuildInputs =
-    lib.optionals stdenv.hostPlatform.isLinux [ patchelf ]
-    ++ lib.optionals stdenv.hostPlatform.isDarwin [ darwin.cctools ];
+  # macOS: zig's stdenv brings llvm-based `<prefix>install_name_tool` (cctools is Darwin-only)
+  nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [ patchelf ];
 
   buildPhase =
     if stdenv.targetPlatform.isLinux then

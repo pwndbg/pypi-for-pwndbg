@@ -26,7 +26,8 @@ def run(args: typing.List[str], no_error=False) -> str:
     return result.stdout.decode("utf-8")
 
 def iter_macho_deps(exe: Path) -> typing.Iterator[Path]:
-    for line in run(["otool", "-L", str(exe)]).splitlines():
+    # llvm-otool: cctools' otool only runs on macOS (wheels are built on Linux too)
+    for line in run(["llvm-otool", "-L", str(exe)]).splitlines():
         line = line.strip()
         if not line:
             continue
@@ -47,7 +48,8 @@ def iter_elf_deps(exe: Path) -> typing.Iterator[Path]:
         yield Path(line)
 
 
-if sys.platform == "darwin":
+# by the target system, not the build host (macOS binaries can be built on Linux)
+if system.endswith("-darwin"):
     iter_deps = iter_macho_deps
 else:
     iter_deps = iter_elf_deps

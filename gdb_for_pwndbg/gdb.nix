@@ -34,7 +34,6 @@
   breakpointHook,
   python3,
   libcxx,
-  bintools,
   libdebuginfod-zig-static,
 
   safePaths ? [
@@ -52,6 +51,8 @@ portableStdenv.mkDerivation (finalAttrs: {
     ./patches/enable-silent.patch
     ./patches/darwin-target-match.patch
     ./patches/enable-debuginfod.patch
+    # Android's MiniDebugInfo (.gnu_debugdata): entry point 0 and only some sections
+    ./patches/minidebuginfo-android.patch
   ]
   # Native aarch64-darwin support (Can Acar's "[PATCH 00/15] GDB: Initial AArch64-Darwin support",
   # https://inbox.sourceware.org/gdb-patches/20251029200227.91464-1-canacar@imcan.dev/), rebased
@@ -72,7 +73,6 @@ portableStdenv.mkDerivation (finalAttrs: {
   nativeBuildInputs = [
     pkg-config
     texinfo
-    bintools
 
     # Needed when installing from git sources
     bison
@@ -83,6 +83,8 @@ portableStdenv.mkDerivation (finalAttrs: {
   ];
 
   buildInputs = [
+    # its setup hook adds `-I` + `-liconv` (see flake.nix)
+    libiconv-static
     gmp-static
     mpfr-static
     libipt-static
@@ -119,15 +121,11 @@ portableStdenv.mkDerivation (finalAttrs: {
     ]
   );
 
-  env.CPPFLAGS = builtins.concatStringsSep " " ([
-    "-I${libiconv-static}/include"
-  ]);
-
-  env.LDFLAGS = builtins.concatStringsSep " " ([
-    "-L${libiconv-static}/lib"
-  ]);
-
   preConfigure = ''
+    # source-highlight/guile are probed with `AC_PATH_PROG(..., pkg-config)`, which misses the
+    # target-prefixed pkg-config of cross builds
+    export ac_cv_path_pkg_config_prog_path=$(command -v "$PKG_CONFIG")
+
     mkdir _build
     cd _build
   '';
@@ -164,10 +162,12 @@ portableStdenv.mkDerivation (finalAttrs: {
     "--with-mpfr=${mpfr-static.dev}"
     "--with-expat"
     "--with-libexpat-prefix=${expat-static.dev}"
+    "--enable-source-highlight"
 
     "--disable-sim"
     "--disable-inprocess-agent"
-    "--with-python=${python3.pythonOnBuildForHost.interpreter}"
+    # python-pbs (macOS): a script standing in for python-config, see python_pbs/
+    "--with-python=${python3.gdbPythonConfig or python3.pythonOnBuildForHost.interpreter}"
     "--with-debuginfod=yes"
   ];
 
@@ -192,7 +192,7 @@ portableStdenv.mkDerivation (finalAttrs: {
   doCheck = false;
 
   postInstall = lib.optionalString stdenv.targetPlatform.isDarwin ''
-    find $out/bin/ -type f -exec dsymutil {} \;
+    find $out/bin/ -type f -exec ${stdenv.cc.targetPrefix}dsymutil {} \;
   '';
 
   #  postInstall = ''

@@ -27,7 +27,8 @@ def run(args: typing.List[str], no_error=False) -> str:
     return result.stdout.decode("utf-8")
 
 def iter_macho_deps(exe: Path) -> typing.Iterator[Path]:
-    for line in run(["otool", "-L", str(exe)]).splitlines():
+    # llvm-otool: cctools' otool only runs on macOS (wheels are built on Linux too)
+    for line in run(["llvm-otool", "-L", str(exe)]).splitlines():
         line = line.strip()
         if not line:
             continue
@@ -40,6 +41,9 @@ def iter_macho_deps(exe: Path) -> typing.Iterator[Path]:
         yield lib_path
 
 def iter_elf_deps(exe: Path) -> typing.Iterator[Path]:
+    result = subprocess.run(["patchelf", "--print-needed", str(exe)], capture_output=True)
+    if result.returncode != 0 and b"statically linked" in result.stderr:
+        return  # no dynamic dependencies at all (e.g. gdbserver on musl)
     for line in run(["patchelf", "--print-needed", str(exe)]).splitlines():
         line = line.strip()
         if not line:
@@ -48,7 +52,8 @@ def iter_elf_deps(exe: Path) -> typing.Iterator[Path]:
         yield Path(line)
 
 
-if sys.platform == "darwin":
+# by the target system, not the build host (macOS binaries can be built on Linux)
+if system.endswith("-darwin"):
     iter_deps = iter_macho_deps
 else:
     iter_deps = iter_elf_deps
@@ -162,6 +167,15 @@ allowlist_dependencies = {
         "libdl.so.2",
         "ld-linux.so.2",
     ],
+    # musl: libc and the dynamic loader are one library
+    "x86_64-linux-musl": [
+        "libc.so",
+        "ld-musl-x86_64.so.1",
+    ],
+    "aarch64-linux-musl": [
+        "libc.so",
+        "ld-musl-aarch64.so.1",
+    ],
     "x86_64-darwin": [
         "/usr/lib/libSystem.B.dylib",
         "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
@@ -171,6 +185,8 @@ allowlist_dependencies = {
         "/usr/lib/libSystem.B.dylib",
         "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
         "/usr/lib/libc++.1.dylib",
+        # zig's Mach-O linker records CoreFoundation's re-export as a direct dependency
+        "/usr/lib/libobjc.A.dylib",
     ],
 }[system]
 

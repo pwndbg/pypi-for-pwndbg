@@ -8,15 +8,34 @@
   python3,
   python3Packages,
   bintools,
-  darwin,
   llvm,
+  rcodesign,
+  buildPackages,
 }:
 let
+  # nuke-refs re-signs aarch64-darwin binaries with cctools' tools (Darwin-only); macOS binaries
+  # are signed below with rcodesign anyway
+  nukeRefs = buildPackages.nukeReferences.override { signingUtils = ""; };
   removeDot = str: builtins.replaceStrings [ "." ] [ "" ] str;
   targetPrefix = lib.optionalString (
     stdenv.buildPlatform != stdenv.targetPlatform
   ) "${stdenv.targetPlatform.config}-";
-  interpreterPath =
+  system = stdenv.targetPlatform.system;
+  isMusl = stdenv.targetPlatform.isMusl;
+  # musl's loader is also its libc: /lib/ld-musl-<arch>.so.1
+  muslLoaderArch =
+    {
+      "x86_64-linux" = "x86_64";
+      "aarch64-linux" = "aarch64";
+      "loongarch64-linux" = "loongarch64";
+      "s390x-linux" = "s390x";
+      "riscv64-linux" = "riscv64";
+      "powerpc64le-linux" = "powerpc64le";
+      "armv7l-linux" = "armhf";
+      "i686-linux" = "i386";
+    }
+    .${system};
+  glibcInterpreterPath =
     {
       "x86_64-linux" = "/lib64/ld-linux-x86-64.so.2";
       "aarch64-linux" = "/lib/ld-linux-aarch64.so.1";
@@ -31,8 +50,9 @@ let
       "x86_64-darwin" = "";
       "aarch64-darwin" = "";
     }
-    .${stdenv.targetPlatform.system};
-  wheelType =
+    .${system};
+  interpreterPath = if isMusl then "/lib/ld-musl-${muslLoaderArch}.so.1" else glibcInterpreterPath;
+  glibcWheelType =
     {
       "x86_64-linux" = "manylinux_2_28_x86_64";
       "aarch64-linux" = "manylinux_2_28_aarch64";
@@ -44,16 +64,22 @@ let
       "armv7l-linux" = "manylinux_2_31_armv7l";
       "i686-linux" = "manylinux_2_28_i686";
 
-      "x86_64-darwin" = "macosx_10_13_x86_64";
+      "x86_64-darwin" = "macosx_11_0_x86_64"; # zig: macOS >= 11.0
       "aarch64-darwin" = "macosx_11_0_arm64";
     }
-    .${stdenv.targetPlatform.system};
+    .${system};
+  # musl 1.2 (time64): zig's bundled musl
+  wheelType =
+    if isMusl then
+      "musllinux_1_2_${lib.head (builtins.match "manylinux_[0-9]+_[0-9]+_(.*)" glibcWheelType)}"
+    else
+      glibcWheelType;
 
   final =
     runCommand "build-wheel"
       {
         nativeBuildInputs = [
-          nukeReferences
+          nukeRefs
           llvm
           python3
           python3Packages.setuptools
@@ -62,9 +88,10 @@ let
         ++ lib.optionals stdenv.hostPlatform.isLinux [
           patchelf
         ]
+        # llvm-install-name-tool/llvm-otool (from llvm) and rcodesign instead of cctools/sigtool,
+        # which only run on macOS
         ++ lib.optionals stdenv.hostPlatform.isDarwin [
-          darwin.cctools
-          darwin.sigtool
+          rcodesign
         ];
         env.IS_LINUX = if stdenv.hostPlatform.isLinux then "1" else "0";
         env.BUILD_DEBUG_TARBALL = "0";
@@ -109,14 +136,20 @@ let
             cp $GDB_DIR/bin/gdbserver ./src/gdb_for_pwndbg/_vendor/bin/
             chmod -R +w ./src/
 
-            patchelf --set-interpreter ${interpreterPath} ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
+            # gdbserver doesn't link libpython: on musl zig links it fully static (no interpreter)
+            if patchelf --print-interpreter ./src/gdb_for_pwndbg/_vendor/bin/gdbserver >/dev/null 2>&1; then
+                patchelf --set-interpreter ${interpreterPath} ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
+            fi
             patchelf --set-interpreter ${interpreterPath} ./src/gdb_for_pwndbg/_vendor/bin/gdb
 
             patchelf --set-rpath '$ORIGIN/../../../../../../lib' ./src/gdb_for_pwndbg/_vendor/bin/gdb
         else
-            install_name_tool \
+            # whatever install name the build's libpython had (nixpkgs: store path, PBS: @rpath/...)
+            OLD_LIBPYTHON=$(llvm-otool -L ./src/gdb_for_pwndbg/_vendor/bin/gdb | awk '/libpython/ { print $1; exit }')
+            test -n "$OLD_LIBPYTHON"
+            llvm-install-name-tool \
                 -change \
-                ${gdb_drv.python}/lib/libpython${gdb_drv.pythonVersion}.dylib \
+                "$OLD_LIBPYTHON" \
                 '@executable_path/../../../../../../lib/libpython${gdb_drv.pythonVersion}.dylib' \
                 ./src/gdb_for_pwndbg/_vendor/bin/gdb
 
@@ -141,15 +174,19 @@ let
             llvm-strip ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
             nuke-refs ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
         else
+            # llvm-install-name-tool/llvm-strip leave the string table 4-byte aligned (dyld
+            # rejects that in dylibs, so far tolerates it in executables)
+            python3 ${../macho-align-strtab.py} ./src/gdb_for_pwndbg/_vendor/bin/gdb
+
             # install_name_tool, llvm-strip and nuke-refs invalidate the signature.
             # Re-sign ad-hoc with the debugger entitlement, so that gdb can get the
             # task port of the inferior (task_for_pid) without root.
-            codesign -f -s - --entitlements ${./gdb.entitlements} ./src/gdb_for_pwndbg/_vendor/bin/gdb
+            rcodesign sign --entitlements-xml-file ${./gdb.entitlements} ./src/gdb_for_pwndbg/_vendor/bin/gdb
         fi
 
-        python3 ${./verify.py} ${stdenv.targetPlatform.system} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdb
+        python3 ${./verify.py} ${system}${lib.optionalString isMusl "-musl"} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdb
         if [ "$IS_LINUX" -eq 1 ]; then
-            python3 ${./verify.py} ${stdenv.targetPlatform.system} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
+            python3 ${./verify.py} ${system}${lib.optionalString isMusl "-musl"} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
         fi
 
         python3 setup.py bdist_wheel
