@@ -34,7 +34,6 @@
   breakpointHook,
   python3,
   libcxx,
-  bintools,
   libdebuginfod-zig-static,
 
   safePaths ? [
@@ -72,7 +71,6 @@ portableStdenv.mkDerivation (finalAttrs: {
   nativeBuildInputs = [
     pkg-config
     texinfo
-    bintools
 
     # Needed when installing from git sources
     bison
@@ -128,6 +126,10 @@ portableStdenv.mkDerivation (finalAttrs: {
   ]);
 
   preConfigure = ''
+    # source-highlight/guile are probed with `AC_PATH_PROG(..., pkg-config)`, which misses the
+    # target-prefixed pkg-config of cross builds
+    export ac_cv_path_pkg_config_prog_path=$(command -v "$PKG_CONFIG")
+
     mkdir _build
     cd _build
   '';
@@ -164,6 +166,7 @@ portableStdenv.mkDerivation (finalAttrs: {
     "--with-mpfr=${mpfr-static.dev}"
     "--with-expat"
     "--with-libexpat-prefix=${expat-static.dev}"
+    "--enable-source-highlight"
 
     "--disable-sim"
     "--disable-inprocess-agent"
@@ -192,7 +195,7 @@ portableStdenv.mkDerivation (finalAttrs: {
   doCheck = false;
 
   postInstall = lib.optionalString stdenv.targetPlatform.isDarwin ''
-    find $out/bin/ -type f -exec dsymutil {} \;
+    find $out/bin/ -type f -exec ${stdenv.cc.targetPrefix}dsymutil {} \;
   '';
 
   #  postInstall = ''

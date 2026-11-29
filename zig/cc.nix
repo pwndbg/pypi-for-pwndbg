@@ -28,7 +28,10 @@ runCommand "zig-cc-${zig.version}"
       hardeningUnsupportedFlagsByTargetPlatform =
         targetPlatform:
         lib.optional (!(targetPlatform.isx86_64 || targetPlatform.isAarch64)) "zerocallusedregs"
-        ++ lib.optional (targetPlatform.isLoongArch64 || targetPlatform.isAarch32) "stackclashprotection";
+        # macOS: clang only warns "argument unused" (breaks -Werror configure checks)
+        ++ lib.optional (
+          targetPlatform.isLoongArch64 || targetPlatform.isAarch32 || targetPlatform.isDarwin
+        ) "stackclashprotection";
     };
 
     inherit zig;

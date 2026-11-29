@@ -1,0 +1,180 @@
+diff --git a/src/Compilation.zig b/src/Compilation.zig
+index 46083d98..746e39b9 100644
+--- a/src/Compilation.zig
++++ b/src/Compilation.zig
+@@ -1596,6 +1596,8 @@ pub const CreateOptions = struct {
+     headerpad_max_install_names: bool = false,
+     /// (Darwin) remove dylibs that are unreachable by the entry point or exported symbols
+     dead_strip_dylibs: bool = false,
++    /// (Darwin) bind imported symbols by name in any loaded image (-flat_namespace)
++    flat_namespace: bool = false,
+     /// (Darwin) Force load all members of static archives that implement an Objective-C class or category
+     force_load_objc: bool = false,
+     /// Whether local symbols should be discarded from the symbol table.
+@@ -2254,6 +2256,7 @@ pub fn create(gpa: Allocator, arena: Allocator, io: Io, diag: *CreateDiagnostic,
+             .headerpad_size = options.headerpad_size,
+             .headerpad_max_install_names = options.headerpad_max_install_names,
+             .dead_strip_dylibs = options.dead_strip_dylibs,
++            .flat_namespace = options.flat_namespace,
+             .force_load_objc = options.force_load_objc,
+             .discard_local_symbols = options.discard_local_symbols,
+             .pdb_source_path = options.pdb_source_path,
+@@ -3487,6 +3490,7 @@ fn addNonIncrementalStuffToCacheManifest(comp: *Compilation, man: *Cache.Manifes
+     man.hash.addOptional(opts.headerpad_size);
+     man.hash.add(opts.headerpad_max_install_names);
+     man.hash.add(opts.dead_strip_dylibs);
++    man.hash.add(opts.flat_namespace);
+     man.hash.add(opts.force_load_objc);
+     man.hash.add(opts.discard_local_symbols);
+     man.hash.addOptional(opts.compatibility_version);
+diff --git a/src/link.zig b/src/link.zig
+index eae5ab23..479da0d3 100644
+--- a/src/link.zig
++++ b/src/link.zig
+@@ -500,6 +500,9 @@ pub const File = struct {
+         headerpad_max_install_names: bool,
+         /// Remove dylibs that are unreachable by the entry point or exported symbols
+         dead_strip_dylibs: bool,
++        /// Bind imported symbols by name in any loaded image instead of to a specific dylib
++        /// (BIND_SPECIAL_DYLIB_FLAT_LOOKUP), and don't set MH_TWOLEVEL
++        flat_namespace: bool,
+         /// Force load all members of static archives that implement an
+         /// Objective-C class or category
+         force_load_objc: bool,
+diff --git a/src/link/MachO.zig b/src/link/MachO.zig
+index 917553b2..605e644a 100644
+--- a/src/link/MachO.zig
++++ b/src/link/MachO.zig
+@@ -115,6 +115,8 @@ headerpad_size: ?u32,
+ headerpad_max_install_names: bool,
+ /// Remove dylibs that are unreachable by the entry point or exported symbols.
+ dead_strip_dylibs: bool,
++/// -flat_namespace: imported symbols are bound by name in any loaded image (two-level otherwise)
++flat_namespace: bool,
+ /// Treatment of undefined symbols
+ undefined_treatment: UndefinedTreatment,
+ /// TODO: delete this, libraries need to be resolved by the frontend instead
+@@ -192,6 +194,7 @@ pub fn createEmpty(
+         .headerpad_size = options.headerpad_size,
+         .headerpad_max_install_names = options.headerpad_max_install_names,
+         .dead_strip_dylibs = options.dead_strip_dylibs,
++        .flat_namespace = options.flat_namespace,
+         .install_name = options.install_name,
+         .entitlements = options.entitlements,
+         .compatibility_version = options.compatibility_version,
+@@ -639,6 +642,10 @@ fn dumpArgv(self: *MachO, comp: *Compilation) !void {
+             try argv.append("-dead_strip_dylibs");
+         }
+ 
++        if (self.flat_namespace) {
++            try argv.append("-flat_namespace");
++        }
++
+         if (self.force_load_objc) {
+             try argv.append("-ObjC");
+         }
+@@ -2862,9 +2869,9 @@ fn writeHeader(self: *MachO, ncmds: usize, sizeofcmds: usize) !void {
+         header.flags |= macho.MH_NOUNDEFS;
+     }
+ 
+-    // TODO: if (self.options.namespace == .two_level) {
+-    header.flags |= macho.MH_TWOLEVEL;
+-    // }
++    if (!self.flat_namespace) {
++        header.flags |= macho.MH_TWOLEVEL;
++    }
+ 
+     switch (self.getTarget().cpu.arch) {
+         .aarch64 => {
+diff --git a/src/link/MachO/Symbol.zig b/src/link/MachO/Symbol.zig
+index 60172cf6..faf35186 100644
+--- a/src/link/MachO/Symbol.zig
++++ b/src/link/MachO/Symbol.zig
+@@ -277,14 +277,9 @@ pub fn setOutputSym(symbol: Symbol, macho_file: *MachO, out: *macho.nlist_64) vo
+         out.n_value = 0;
+         out.n_desc = @bitCast(@as(u16, 0));
+ 
+-        // TODO:
+-        // const ord: u16 = if (macho_file.options.namespace == .flat)
+-        //     @as(u8, @bitCast(macho.BIND_SPECIAL_DYLIB_FLAT_LOOKUP))
+-        // else if (symbol.getDylibOrdinal(macho_file)) |ord|
+-        //     ord
+-        // else
+-        //     macho.BIND_SPECIAL_DYLIB_SELF;
+-        const ord: u16 = if (symbol.getDylibOrdinal(macho_file)) |ord|
++        const ord: u16 = if (macho_file.flat_namespace)
++            @as(u8, @bitCast(@as(i8, macho.BIND_SPECIAL_DYLIB_FLAT_LOOKUP)))
++        else if (symbol.getDylibOrdinal(macho_file)) |ord|
+             ord
+         else
+             macho.BIND_SPECIAL_DYLIB_SELF;
+diff --git a/src/link/MachO/dyld_info/bind.zig b/src/link/MachO/dyld_info/bind.zig
+index b26e5930..eef24afe 100644
+--- a/src/link/MachO/dyld_info/bind.zig
++++ b/src/link/MachO/dyld_info/bind.zig
+@@ -195,7 +195,7 @@ pub const Bind = struct {
+                 const ordinal: i16 = ord: {
+                     if (sym.flags.interposable) break :ord macho.BIND_SPECIAL_DYLIB_FLAT_LOOKUP;
+                     if (sym.flags.import) {
+-                        // TODO: if (ctx.options.namespace == .flat) break :ord macho.BIND_SPECIAL_DYLIB_FLAT_LOOKUP;
++                        if (ctx.flat_namespace) break :ord macho.BIND_SPECIAL_DYLIB_FLAT_LOOKUP;
+                         if (sym.getDylibOrdinal(ctx)) |ord| break :ord @bitCast(ord);
+                     }
+                     if (ctx.undefined_treatment == .dynamic_lookup)
+@@ -582,7 +582,7 @@ pub const LazyBind = struct {
+             const ordinal: i16 = ord: {
+                 if (sym.flags.interposable) break :ord macho.BIND_SPECIAL_DYLIB_FLAT_LOOKUP;
+                 if (sym.flags.import) {
+-                    // TODO: if (ctx.options.namespace == .flat) break :ord macho.BIND_SPECIAL_DYLIB_FLAT_LOOKUP;
++                    if (ctx.flat_namespace) break :ord macho.BIND_SPECIAL_DYLIB_FLAT_LOOKUP;
+                     if (sym.getDylibOrdinal(ctx)) |ord| break :ord @bitCast(ord);
+                 }
+                 if (ctx.undefined_treatment == .dynamic_lookup)
+diff --git a/src/main.zig b/src/main.zig
+index 7d9d7e8e..476ebc4f 100644
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -744,6 +744,7 @@ const compile_usage =
+     \\  -headerpad_max_install_names   (Darwin) set enough space as if all paths were MAXPATHLEN
+     \\  -dead_strip                    (Darwin) remove functions and data that are unreachable by the entry point or exported symbols
+     \\  -dead_strip_dylibs             (Darwin) remove dylibs that are unreachable by the entry point or exported symbols
++    \\  -flat_namespace                (Darwin) bind imported symbols by name in any loaded image, not to a specific dylib
+     \\  -ObjC                          (Darwin) force load all members of static archives that implement an Objective-C class or category
+     \\  --import-memory                (WebAssembly) import memory from the environment
+     \\  --export-memory                (WebAssembly) export memory to the host (Default unless --import-memory used)
+@@ -1033,6 +1034,7 @@ fn buildOutputType(
+     var headerpad_size: ?u32 = null;
+     var headerpad_max_install_names: bool = false;
+     var dead_strip_dylibs: bool = false;
++    var flat_namespace: bool = false;
+     var force_load_objc: bool = false;
+     var discard_local_symbols: bool = false;
+     var contains_res_file: bool = false;
+@@ -1329,6 +1331,8 @@ fn buildOutputType(
+                         linker_gc_sections = true;
+                     } else if (mem.eql(u8, arg, "-dead_strip_dylibs")) {
+                         dead_strip_dylibs = true;
++                    } else if (mem.eql(u8, arg, "-flat_namespace")) {
++                        flat_namespace = true;
+                     } else if (mem.eql(u8, arg, "-ObjC")) {
+                         force_load_objc = true;
+                     } else if (mem.eql(u8, arg, "-T") or mem.eql(u8, arg, "--script")) {
+@@ -2715,6 +2719,10 @@ fn buildOutputType(
+                     linker_gc_sections = true;
+                 } else if (mem.eql(u8, arg, "-dead_strip_dylibs")) {
+                     dead_strip_dylibs = true;
++                } else if (mem.eql(u8, arg, "-flat_namespace")) {
++                    flat_namespace = true;
++                } else if (mem.eql(u8, arg, "-twolevel_namespace")) {
++                    flat_namespace = false;
+                 } else if (mem.eql(u8, arg, "-ObjC")) {
+                     force_load_objc = true;
+                 } else if (mem.eql(u8, arg, "--no-undefined")) {
+@@ -3753,6 +3761,7 @@ fn buildOutputType(
+         .headerpad_size = headerpad_size,
+         .headerpad_max_install_names = headerpad_max_install_names,
+         .dead_strip_dylibs = dead_strip_dylibs,
++        .flat_namespace = flat_namespace,
+         .force_load_objc = force_load_objc,
+         .discard_local_symbols = discard_local_symbols,
+         .reference_trace = reference_trace,

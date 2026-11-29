@@ -8,10 +8,14 @@
   python3,
   python3Packages,
   bintools,
-  darwin,
   llvm,
+  rcodesign,
+  buildPackages,
 }:
 let
+  # nuke-refs re-signs aarch64-darwin binaries with cctools' tools (Darwin-only); macOS binaries
+  # are signed below with rcodesign anyway
+  nukeRefs = buildPackages.nukeReferences.override { signingUtils = ""; };
   removeDot = str: builtins.replaceStrings [ "." ] [ "" ] str;
   targetPrefix = lib.optionalString (
     stdenv.buildPlatform != stdenv.targetPlatform
@@ -44,7 +48,7 @@ let
       "armv7l-linux" = "manylinux_2_31_armv7l";
       "i686-linux" = "manylinux_2_28_i686";
 
-      "x86_64-darwin" = "macosx_10_13_x86_64";
+      "x86_64-darwin" = "macosx_11_0_x86_64"; # zig: macOS >= 11.0
       "aarch64-darwin" = "macosx_11_0_arm64";
     }
     .${stdenv.targetPlatform.system};
@@ -53,7 +57,7 @@ let
     runCommand "build-wheel"
       {
         nativeBuildInputs = [
-          nukeReferences
+          nukeRefs
           llvm
           python3
           python3Packages.setuptools
@@ -62,9 +66,10 @@ let
         ++ lib.optionals stdenv.hostPlatform.isLinux [
           patchelf
         ]
+        # llvm-install-name-tool/llvm-otool (from llvm) and rcodesign instead of cctools/sigtool,
+        # which only run on macOS
         ++ lib.optionals stdenv.hostPlatform.isDarwin [
-          darwin.cctools
-          darwin.sigtool
+          rcodesign
         ];
         env.IS_LINUX = if stdenv.hostPlatform.isLinux then "1" else "0";
         env.BUILD_DEBUG_TARBALL = "0";
@@ -114,9 +119,12 @@ let
 
             patchelf --set-rpath '$ORIGIN/../../../../../../lib' ./src/gdb_for_pwndbg/_vendor/bin/gdb
         else
-            install_name_tool \
+            # whatever install name the build's libpython had (nixpkgs: store path, PBS: @rpath/...)
+            OLD_LIBPYTHON=$(llvm-otool -L ./src/gdb_for_pwndbg/_vendor/bin/gdb | awk '/libpython/ { print $1; exit }')
+            test -n "$OLD_LIBPYTHON"
+            llvm-install-name-tool \
                 -change \
-                ${gdb_drv.python}/lib/libpython${gdb_drv.pythonVersion}.dylib \
+                "$OLD_LIBPYTHON" \
                 '@executable_path/../../../../../../lib/libpython${gdb_drv.pythonVersion}.dylib' \
                 ./src/gdb_for_pwndbg/_vendor/bin/gdb
 
@@ -144,7 +152,7 @@ let
             # install_name_tool, llvm-strip and nuke-refs invalidate the signature.
             # Re-sign ad-hoc with the debugger entitlement, so that gdb can get the
             # task port of the inferior (task_for_pid) without root.
-            codesign -f -s - --entitlements ${./gdb.entitlements} ./src/gdb_for_pwndbg/_vendor/bin/gdb
+            rcodesign sign --entitlements-xml-file ${./gdb.entitlements} ./src/gdb_for_pwndbg/_vendor/bin/gdb
         fi
 
         python3 ${./verify.py} ${stdenv.targetPlatform.system} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdb
