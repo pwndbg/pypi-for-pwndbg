@@ -154,6 +154,7 @@
               patches = old.patches ++ [
                 ./zig/patches/macho-bind-addend.patch
                 ./zig/patches/macho-flat-namespace.patch
+                ./zig/patches/elf-exe-version-script.patch
               ];
               # zig's behavior tests, slow and unrelated to the linker
               doInstallCheck = false;
@@ -242,10 +243,6 @@
                 "x86_64-unknown-linux-musl" = "2f3a1407f26d14938b592de39195e0de78de501268beac14dbc8be3b14b9c6e4";
               };
             };
-
-          liblldb_stub = prev.callPackage ./liblldb_stub { };
-          libpython_loader_lldb = prev.callPackage ./libpython_loader_lldb { };
-          libpython_stub = prev.callPackage ./libpython_stub { };
 
           # 3.15 dropped configure's `RUNSHARED=` reset for cross builds (3.14 still has it), so the
           # build python runs with LD_LIBRARY_PATH pointing at the target libpython. glibc skips a
@@ -725,9 +722,6 @@
           };
 
           libcurl-static = pkgs.libcurl-static;
-          libpython_loader_lldb = pkgs.libpython_loader_lldb;
-          liblldb_stub = pkgs.liblldb_stub;
-          libpython_stub = pkgs.libpython_stub;
         }
       );
       formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-tree);

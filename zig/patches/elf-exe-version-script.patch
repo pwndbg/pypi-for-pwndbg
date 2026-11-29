@@ -1,0 +1,31 @@
+Pass --version-script to lld for executables too, not only for shared libraries
+(it was silently dropped). LLDB keeps the symbols of the static archives linked
+into its tools out of their .dynsym with one (instead of --exclude-libs, which
+zig rejects), else they interpose liblldb's copies for its plugins.
+
+--- a/src/link/Lld.zig
++++ b/src/link/Lld.zig
+@@ -1077,14 +1077,19 @@
+             }
+         }
+ 
++        // Also for executables: `local: *` keeps symbols (e.g. of static archives) out of
++        // .dynsym, like --exclude-libs.
++        if (is_exe_or_dyn_lib) {
++            if (elf.version_script) |version_script| {
++                try argv.append("-version-script");
++                try argv.append(try version_script.toString(arena));
++            }
++        }
++
+         if (is_dyn_lib) {
+             if (elf.soname) |soname| {
+                 try argv.append("-soname");
+                 try argv.append(soname);
+-            }
+-            if (elf.version_script) |version_script| {
+-                try argv.append("-version-script");
+-                try argv.append(try version_script.toString(arena));
+             }
+             if (elf.allow_undefined_version) {
+                 try argv.append("--undefined-version");

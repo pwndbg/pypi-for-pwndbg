@@ -1,7 +1,5 @@
 {
   lldb_drv,
-  libpython_loader_lldb,
-  libpython_stub,
   lib,
   runCommand,
   stdenv,
@@ -112,7 +110,6 @@ let
         WHEEL_OUT_NAME=lldb_for_pwndbg-${lldb_drv.pypiVersion}-$MIN_PY_VERSION-abi3-${wheelType}
 
         mkdir -p ./src/lldb_for_pwndbg/_vendor/bin
-        mkdir -p ./src/lldb_for_pwndbg/_vendor/lib
 
         cp $LLDB_DIR/bin/lldb ./src/lldb_for_pwndbg/_vendor/bin/
 
@@ -122,82 +119,61 @@ let
         if [ "$IS_LINUX" -eq 1 ]; then
             cp $LLDB_DIR/bin/lldb-server ./src/lldb_for_pwndbg/_vendor/bin/
 
-            # Fix lib
-            lldb_python_so=$(basename $(ls ./src/lldb/native/_lldb*.so))
-            rm ./src/lldb/native/$lldb_python_so
-            cp $LLDB_DIR/lib/liblldb.so ./src/lldb/native/$lldb_python_so
+            # liblldb (no libpython dependency) and the Python script interpreter plugin side by
+            # side: PluginManager loads liblldbPlugin* from liblldb's directory
+            native=./src/lldb/native
+            lldb_python_so=$(basename $(ls $native/_lldb*.so))
+            rm $native/$lldb_python_so
+            liblldb=liblldb.so.${lldbMajorMinorVersion}
+            cp $LLDB_DIR/lib/$liblldb $native/
+            cp $LLDB_DIR/lib/liblldbPluginScriptInterpreterPython.so $native/
+            # the `_lldb` module: an empty library depending on the plugin (see lldb.nix)
+            cp $LLDB_DIR/lib/lldb-python-module.so $native/$lldb_python_so
             chmod -R +w ./src/
+
+            patchelf --remove-rpath $native/$liblldb
+            patchelf --set-rpath '$ORIGIN' $native/liblldbPluginScriptInterpreterPython.so
+            patchelf --set-rpath '$ORIGIN' \
+                     --add-needed liblldbPluginScriptInterpreterPython.so \
+                        $native/$lldb_python_so
 
             patchelf --set-interpreter ${interpreterPath} ./src/lldb_for_pwndbg/_vendor/bin/lldb
             patchelf --set-interpreter ${interpreterPath} ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
             patchelf --remove-rpath ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
-
-            # Bundle libpython_loader shim and use it instead of a specific libpython.
-            # The shim reads PYTHONLOADER_LIBPYTHON (set by the Python wrapper) and dlopen's
-            # the real libpython with RTLD_GLOBAL before any Python C API is called.
-            mkdir -p ./src/lldb_for_pwndbg/_vendor/lib
-            cp ${libpython_loader_lldb}/lib/libpython_loader_lldb.so ./src/lldb_for_pwndbg/_vendor/lib/
-            cp ${lldb_drv.liblldb_stub}/lib/liblldb_stub.so ./src/lldb_for_pwndbg/_vendor/lib/
-
-            patchelf --set-rpath '$ORIGIN/../lib' \
-                     --add-needed libpython_loader_lldb.so \
-                     --replace-needed liblldb.so.${lldbMajorMinorVersion} liblldb_stub.so \
-                        ./src/lldb_for_pwndbg/_vendor/bin/lldb
-
-            # cleanup
-            libpython_name=$(patchelf --print-needed ./src/lldb/native/$lldb_python_so | grep libpython)
-            patchelf --remove-needed $libpython_name --remove-rpath ./src/lldb/native/$lldb_python_so
+            patchelf --set-rpath '$ORIGIN/../../../lldb/native' ./src/lldb_for_pwndbg/_vendor/bin/lldb
         else
-            # Fix lib
-            lldb_python_so=$(basename $(ls ./src/lldb/native/_lldb*.so))
-            rm ./src/lldb/native/$lldb_python_so
-            cp $LLDB_DIR/lib/liblldb.dylib ./src/lldb/native/$lldb_python_so
-
-            ls -al ./src/
+            native=./src/lldb/native
+            lldb_python_so=$(basename $(ls $native/_lldb*.so))
+            rm $native/$lldb_python_so
+            liblldb=liblldb.${lldbMajorMinorVersion}.dylib
+            plugin=liblldbPluginScriptInterpreterPython.dylib
+            cp $LLDB_DIR/lib/$liblldb $native/
+            cp $LLDB_DIR/lib/$plugin $native/
+            # the `_lldb` module: an empty library depending on the plugin (see lldb.nix)
+            cp $LLDB_DIR/lib/lldb-python-module.dylib $native/$lldb_python_so
             chmod -R +w ./src/
 
-            cp ${libpython_stub}/lib/libpython_stub.dylib ./src/lldb/native/
-            # whatever install name the build's libpython had (nixpkgs: store path, PBS: @rpath/...)
-            org_libpython=$(llvm-otool -L ./src/lldb/native/$lldb_python_so | awk '/libpython/ { print $1; exit }')
-            test -n "$org_libpython"
-            llvm-install-name-tool \
-                -change \
-                "$org_libpython" \
-                '@loader_path/libpython_stub.dylib' \
-                ./src/lldb/native/$lldb_python_so
+            # point $1's dependency matching the awk regex $2 at $3
+            relink() {
+                local old
+                old=$(llvm-otool -L "$1" | awk -v re="$2" 'NR > 1 && $1 ~ re { print $1; exit }')
+                test -n "$old"
+                llvm-install-name-tool -change "$old" "$3" "$1"
+            }
+            llvm-install-name-tool -id $liblldb $native/$liblldb
+            llvm-install-name-tool -id $plugin $native/$plugin
+            llvm-install-name-tool -id $lldb_python_so $native/$lldb_python_so
+            relink $native/$plugin '/liblldb\\.[0-9]' @loader_path/$liblldb
+            relink $native/$lldb_python_so '/liblldbPluginScriptInterpreterPython' @loader_path/$plugin
+            relink ./src/lldb_for_pwndbg/_vendor/bin/lldb '/liblldb\\.[0-9]' \
+                @executable_path/../../../lldb/native/$liblldb
 
-            llvm-install-name-tool \
-                -id $lldb_python_so \
-                ./src/lldb/native/$lldb_python_so
-
-            mkdir -p ./src/lldb_for_pwndbg/_vendor/lib
-            cp ${libpython_loader_lldb}/lib/libpython_loader_lldb.dylib ./src/lldb_for_pwndbg/_vendor/lib/
-
-            # liblldb's install_name carries the SOVERSION (major.minor), not the
-            # full version, so match what the binary actually references -- same
-            # name the Linux --replace-needed above uses.
-            llvm-install-name-tool \
-                -change \
-                '@rpath/liblldb.${lldbMajorMinorVersion}.dylib' \
-                "@executable_path/../lib/libpython_loader_lldb.dylib" \
-                ./src/lldb_for_pwndbg/_vendor/bin/lldb
-
-            # extra patch libcurl.4.dylib
-            org_libcurl_path=$(llvm-otool -L ./src/lldb/native/$lldb_python_so | grep libcurl.4.dylib | awk '{print $1}')
-            cp $org_libcurl_path ./src/lldb/native/libcurl.4.dylib
-
-            llvm-install-name-tool \
-                -id "libcurl.4.dylib" \
-                ./src/lldb/native/libcurl.4.dylib
-
-            llvm-install-name-tool \
-                -change \
-                $org_libcurl_path \
-                "@loader_path/libcurl.4.dylib" \
-                ./src/lldb/native/$lldb_python_so
-
-            llvm-strip -S ./src/lldb/native/libcurl.4.dylib
-            nuke-refs ./src/lldb/native/libcurl.4.dylib
+            # libcurl (debuginfod) is a dylib on macOS
+            org_libcurl_path=$(llvm-otool -L $native/$liblldb | awk '/libcurl\.4\.dylib/ { print $1; exit }')
+            cp $org_libcurl_path $native/libcurl.4.dylib
+            chmod +w $native/libcurl.4.dylib
+            llvm-install-name-tool -id libcurl.4.dylib $native/libcurl.4.dylib
+            llvm-install-name-tool -change $org_libcurl_path @loader_path/libcurl.4.dylib $native/$liblldb
 
             # macOS: `process launch` expands the arguments through lldb-argdumper, looked up
             # next to liblldb (Linux: lldb-server does that itself)
@@ -205,7 +181,9 @@ let
             chmod +w ./src/lldb/native/lldb-argdumper
 
             # debug symbols
-            cp -rf $LLDB_DIR/lib/liblldb*.dSYM ./src/lldb/native/$lldb_python_so.dSYM
+            # (dsymutil names them after the versioned files the symlinks point at)
+            cp -rf $LLDB_DIR/lib/liblldb.*.dSYM $native/$liblldb.dSYM
+            cp -rf $LLDB_DIR/lib/liblldbPluginScriptInterpreterPython*.dSYM $native/$plugin.dSYM
             cp -rf $LLDB_DIR/bin/lldb.dSYM ./src/lldb_for_pwndbg/_vendor/lldb.dSYM
             chmod -R +w ./src/
         fi
@@ -235,17 +213,15 @@ let
         nuke-refs ./src/lldb/native/$lldb_python_so
 
         if [ "$IS_LINUX" -eq 1 ]; then
-            llvm-strip -S ./src/lldb_for_pwndbg/_vendor/lib/libpython_loader_lldb.so
-            nuke-refs ./src/lldb_for_pwndbg/_vendor/lib/libpython_loader_lldb.so
-
-            llvm-strip -S ./src/lldb_for_pwndbg/_vendor/lib/liblldb_stub.so
-            nuke-refs ./src/lldb_for_pwndbg/_vendor/lib/liblldb_stub.so
+            for f in $native/$liblldb $native/liblldbPluginScriptInterpreterPython.so; do
+                llvm-strip -S $f
+                nuke-refs $f
+            done
         else
-            llvm-strip -S ./src/lldb_for_pwndbg/_vendor/lib/libpython_loader_lldb.dylib
-            nuke-refs ./src/lldb_for_pwndbg/_vendor/lib/libpython_loader_lldb.dylib
-
-            llvm-strip -S ./src/lldb/native/libpython_stub.dylib
-            nuke-refs ./src/lldb/native/libpython_stub.dylib
+            for f in $native/$liblldb $native/$plugin $native/libcurl.4.dylib; do
+                llvm-strip -S $f
+                nuke-refs $f
+            done
 
             llvm-strip ./src/lldb/native/lldb-argdumper
             nuke-refs ./src/lldb/native/lldb-argdumper
@@ -253,19 +229,10 @@ let
             # llvm-install-name-tool/llvm-strip leave the string tables 4-byte aligned, which dyld
             # rejects in dylibs; they (and nuke-refs) also invalidate the signatures, and arm64
             # macOS refuses to load unsigned code: realign, then re-sign everything ad-hoc
-            python3 ${../macho-align-strtab.py} \
-                ./src/lldb_for_pwndbg/_vendor/bin/lldb \
-                ./src/lldb_for_pwndbg/_vendor/lib/libpython_loader_lldb.dylib \
-                ./src/lldb/native/$lldb_python_so \
-                ./src/lldb/native/libpython_stub.dylib \
-                ./src/lldb/native/libcurl.4.dylib \
-                ./src/lldb/native/lldb-argdumper
-            for f in ./src/lldb_for_pwndbg/_vendor/bin/lldb \
-                     ./src/lldb_for_pwndbg/_vendor/lib/libpython_loader_lldb.dylib \
-                     ./src/lldb/native/$lldb_python_so \
-                     ./src/lldb/native/libpython_stub.dylib \
-                     ./src/lldb/native/libcurl.4.dylib \
-                     ./src/lldb/native/lldb-argdumper; do
+            macho_files="./src/lldb_for_pwndbg/_vendor/bin/lldb $native/$lldb_python_so
+                $native/$liblldb $native/$plugin $native/libcurl.4.dylib $native/lldb-argdumper"
+            python3 ${../macho-align-strtab.py} $macho_files
+            for f in $macho_files; do
                 rcodesign sign "$f"
             done
         fi
@@ -275,8 +242,41 @@ let
             python3 ${./verify.py} ${stdenv.targetPlatform.system} ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
         fi
         python3 ${./verify.py} ${stdenv.targetPlatform.system} ./src/lldb/native/$lldb_python_so
-        if [ "$IS_LINUX" -eq 0 ]; then
+        if [ "$IS_LINUX" -eq 1 ]; then
+            python3 ${./verify.py} ${stdenv.targetPlatform.system} $native/$liblldb
+            python3 ${./verify.py} ${stdenv.targetPlatform.system} $native/liblldbPluginScriptInterpreterPython.so
+
+            # the plugin is linked with -z undefs (for the Python C API): anything else left
+            # undefined has to come from liblldb or glibc (versioned)
+            missing=$(comm -23 \
+                <(llvm-nm -D --undefined-only $native/liblldbPluginScriptInterpreterPython.so \
+                    | awk '$1 == "U" && $2 !~ /@/ { print $2 }' | grep -vE '^_?Py' | sort -u) \
+                <(llvm-nm -D --defined-only $native/$liblldb | awk '{ print $3 }' | sed 's/@.*//' | sort -u))
+            if [ -n "$missing" ]; then
+                echo "liblldbPluginScriptInterpreterPython.so: unresolved symbols:" $missing
+                exit 1
+            fi
+
+            # lldb's copies of lldbHost/LLVMSupport/... must not interpose liblldb's
+            # (lldb-no-exclude-libs.patch)
+            exported=$(llvm-nm -D --defined-only ./src/lldb_for_pwndbg/_vendor/bin/lldb \
+                | awk '$3 != "_IO_stdin_used" { print $3 }')
+            if [ -n "$exported" ]; then
+                echo "lldb exports symbols:" $exported
+                exit 1
+            fi
+        else
             python3 ${./verify.py} ${stdenv.targetPlatform.system} ./src/lldb/native/lldb-argdumper
+            python3 ${./verify.py} ${stdenv.targetPlatform.system} $native/$liblldb
+            python3 ${./verify.py} ${stdenv.targetPlatform.system} $native/$plugin
+
+            # the plugin is linked with -undefined dynamic_lookup (for the Python C API)
+            dynamic=$(llvm-nm -m --undefined-only $native/$plugin \
+                | awk '/dynamically looked up/ && $NF !~ /^__?Py/ { print $NF }')
+            if [ -n "$dynamic" ]; then
+                echo "$plugin: unresolved symbols:" $dynamic
+                exit 1
+            fi
         fi
 
         python3 setup.py bdist_wheel --py-limited-api $MIN_PY_VERSION

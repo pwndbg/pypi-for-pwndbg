@@ -26,11 +26,9 @@
 
   libcxx,
   python3,
-  liblldb_stub,
   pkg-config,
 }:
 let
-  versionMajorMinor = lib.versions.majorMinor version;
 
   # LLVM appends LLVM_VERSION_SUFFIX to liblldb's SOVERSION (e.g. liblldb.so.23.0git).
   # Derive it from `version` with the same rule wheel.nix uses to compute the name it
@@ -54,17 +52,10 @@ portableStdenv.mkDerivation (finalAttrs: {
 
   enableParallelBuilding = true;
 
-  # lazy binding: lets `libpython_loader_lldb.so` supply Python symbols at runtime
-  hardeningDisable = [
-    "bindnow"
-    "relro"
-  ];
-
   passthru = {
     pythonVersion = python3.pythonVersion;
     python = python3;
     pypiVersion = pypiVersion;
-    liblldb_stub = liblldb_stub.override { llvmVersion = versionMajorMinor; };
   };
 
   patches = [
@@ -155,6 +146,9 @@ portableStdenv.mkDerivation (finalAttrs: {
     (lib.cmakeFeature "LLVM_TABLEGEN" "${tblgen}/bin/llvm-tblgen")
     (lib.cmakeFeature "CLANG_TABLEGEN" "${tblgen}/bin/clang-tblgen")
     (lib.cmakeFeature "LLDB_TABLEGEN_EXE" "${tblgen}/bin/lldb-tblgen")
+    # lists the symbols liblldb exports for the dynamic script interpreter plugins; the
+    # build tree's llvm-nm is a target binary
+    (lib.cmakeFeature "LLVM_NM" "${pkgsBuildHost.llvm}/bin/llvm-nm")
 
     (lib.cmakeFeature "LLVM_ENABLE_PROJECTS" "clang;lldb")
     # (lib.cmakeFeature "LLVM_TARGETS_TO_BUILD" "AArch64")
@@ -202,15 +196,16 @@ portableStdenv.mkDerivation (finalAttrs: {
     # FORCE_ON makes cmake error out if curl is not found (vs silently disabling it).
     (lib.cmakeFeature "LLVM_ENABLE_CURL" "FORCE_ON")
 
-    (lib.cmakeBool "LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS" false)
+    # liblldb doesn't link libpython: the Python script interpreter is a plugin
+    # (liblldbPluginScriptInterpreterPython, also the `_lldb` module) built with the stable ABI
+    # and undefined Python symbols; at startup liblldb dlopen's libpython (RTLD_GLOBAL) from
+    # $LLDB_PYTHON_LIBRARY (set by lldb.py), then the plugin. One build for every Python >= 3.10.
+    (lib.cmakeBool "LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS" true)
+    # no fallback to the build's libpython
     (lib.cmakeFeature "LLDB_PYTHON_RUNTIME_LIBRARY_BUILD_PATH" "")
     (lib.cmakeFeature "Python3_EXECUTABLE" "${python3.pythonOnBuildForHost.interpreter}")
     (lib.cmakeFeature "Python3_INCLUDE_DIR" "${python3}/include/python${python3.pythonVersion}")
     (lib.cmakeFeature "Python3_LIBRARY" "${python3}/lib/libpython${python3.pythonVersion}${stdenv.targetPlatform.extensions.library}")
-  ]
-  ++ lib.optionals stdenv.targetPlatform.isLinux [
-    # make `lldb` binary with lazy symbols, that will allow `libpython_loader_lldb.so` to work :)
-    (lib.cmakeFeature "CMAKE_EXE_LINKER_FLAGS" "-Wl,-z,lazy")
   ]
   ++ lib.optionals stdenv.targetPlatform.isDarwin [
     (lib.cmakeBool "LLDB_USE_SYSTEM_DEBUGSERVER" true)
@@ -225,11 +220,6 @@ portableStdenv.mkDerivation (finalAttrs: {
     # CMakeLists forces it back to "-". wheel.nix rewrites the binary afterwards
     # anyway, which would invalidate a signature made here.
     (lib.cmakeFeature "CMAKE_CODESIGN" "true")
-
-    # Allow undefined Python symbols in liblldb.dylib so that the
-    # libpython_loader shim can supply them via RTLD_GLOBAL at runtime.
-    (lib.cmakeFeature "CMAKE_SHARED_LINKER_FLAGS" "-Wl,-flat_namespace")
-    (lib.cmakeFeature "CMAKE_EXE_LINKER_FLAGS" "-Wl,-undefined,dynamic_lookup,-flat_namespace")
   ];
 
   ninjaFlags = [
@@ -246,6 +236,20 @@ portableStdenv.mkDerivation (finalAttrs: {
       mkdir $out
       mv bin $out/
       mv lib $out/
+    ''
+    # The `_lldb` Python module has to be the plugin (it holds the SWIG wrapper), which upstream
+    # symlinks; wheels can't hold symlinks and a copy would load the plugin twice. An empty
+    # library depending on the plugin (Linux: DT_NEEDED added by wheel.nix): Python finds
+    # PyInit__lldb in the dependency, PluginManager loads the same plugin by its own name.
+    + ''
+      echo "/* see lldb.nix */" > lldb-python-module.c
+    ''
+    + lib.optionalString stdenv.targetPlatform.isLinux ''
+      $CC -shared -fPIC lldb-python-module.c -o $out/lib/lldb-python-module.so
+    ''
+    + lib.optionalString stdenv.targetPlatform.isDarwin ''
+      $CC -shared lldb-python-module.c -o $out/lib/lldb-python-module.dylib \
+        $out/lib/liblldbPluginScriptInterpreterPython.dylib
     '';
 
   doCheck = false;
