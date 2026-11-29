@@ -24,7 +24,7 @@ wheel-lldb_dev-for-pwndbg.<py_version>
 
 `<py_version>` is one of `310 311 312 313 314 315` (see `pythonVersions` in `flake.nix`).
 
-**Important — GDB is per-Python, LLDB is not.** GDB wheels are tagged for a specific CPython ABI (`cp312-...`), so you build one wheel per Python version. LLDB wheels are built as a single **`abi3`** wheel that works across all Python versions at runtime (see the loader-shim mechanism below). The LLDB attributes still take a `<py_version>` because the *build* links against a concrete libpython, but the produced wheel is Python-version-agnostic.
+**Important — GDB is per-Python, LLDB is not.** GDB wheels are tagged for a specific CPython ABI (`cp312-...`), so you build one wheel per Python version. LLDB wheels are built as a single **`abi3`** wheel that works across all Python versions at runtime (see "LLDB dynamic script interpreter" below). The LLDB attributes still take a `<py_version>` because the *build* links against a concrete libpython, but the produced wheel is Python-version-agnostic.
 
 ### Build commands
 
@@ -92,12 +92,12 @@ Releases are triggered by pushing git tags:
    - Everything is compiled with Zig as CC (via `zig/`, stdenvs `portableStdenv` / `portableStaticStdenv` in `flake.nix`): on **Linux** it enforces glibc 2.28 (2.32 ppc64le, 2.36 loongarch64) and links all dependencies statically except glibc itself; on **macOS** it targets macOS 11.0 with zig's own libSystem stubs and a statically linked libc++. All the `*-static` dependencies (ncurses, libxml2, openssl, curl, expat, libedit, …) are defined in the `overlay` in `flake.nix`.
    - **macOS is also cross-built from Linux**: `replaceCrossStdenv` (nixpkgs config, `flake.nix`) swaps nixpkgs' darwin cross stdenv (clang + cctools + apple-sdk, which doesn't even evaluate on Linux) for the zig one. The same zig toolchain is used for native macOS builds.
    - **Python on macOS and linux-musl** comes from python-build-standalone (`python_pbs/`, `targetPython` in `flake.nix`), not nixpkgs: CPython can't be cross-built for macOS, nixpkgs' musl cross build fails in its dependencies, and only headers + libpython are needed. gdb gets a script standing in for python-config (`gdbPythonConfig`); LLDB's cmake uses a build-machine Python of the same version (`pythonOnBuildForHost`).
-   - **LLDB** is built so libpython is *not* hard-linked: on Linux it links with `-Wl,-z,lazy` and replaces the `liblldb.so` NEEDED entry, on macOS it links against `libpython_stub` with `-flat_namespace -undefined dynamic_lookup`. The real libpython is supplied at runtime by the loader shim (see below). This is what makes the single `abi3` wheel work across Python versions.
+   - **LLDB** is built with `LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS=ON` and the Python limited API, so nothing links libpython (see "LLDB dynamic script interpreter" below). This is what makes the single `abi3` wheel work across Python versions.
 
 2. **`gdb_for_pwndbg/wheel.nix`** / **`lldb_for_pwndbg/wheel.nix`**: Wraps the built binary into a Python wheel.
    - Copies the binary into `src/<pkg>/_vendor/bin/`.
    - **GDB**: uses `patchelf` / `llvm-install-name-tool` to point at `libpython` resolved from the venv's `lib/` directory (`$ORIGIN/../../../../../../lib`, 6 levels up in the installed wheel path).
-   - **LLDB**: bundles `libpython_loader_lldb` + `liblldb_stub` (Linux) or `libpython_stub` (macOS) into `_vendor/lib/` and patches the binary to `--add-needed`/replace-needed the loader shim instead of a concrete libpython. Emits an `abi3` wheel (`...-<minpy>-abi3-...`).
+   - **LLDB**: puts liblldb, `liblldbPluginScriptInterpreterPython` and `_lldb.abi3.so` side by side in `src/lldb/native/` (`$ORIGIN` / `@loader_path` references, `lldb` points there with `$ORIGIN/../../../lldb/native` / `@executable_path/...`). Checks that the plugin leaves only `Py*` symbols undefined and (Linux) that the `lldb` executable exports nothing. Emits an `abi3` wheel (`...-<minpy>-abi3-...`).
    - Strips Nix store references with `nuke-refs`.
    - **macOS**: only llvm tools (`llvm-install-name-tool`, `llvm-otool`, `llvm-strip`) and `rcodesign`, since cctools/sigtool only run on macOS. `macho-align-strtab.py` re-aligns the string tables the llvm tools leave 4-byte aligned (dyld rejects such dylibs: "mis-aligned LINKEDIT string pool"), then everything is re-signed ad-hoc with `rcodesign` (gdb with `gdb.entitlements`). The LLDB wheel also ships `lldb-argdumper` next to liblldb (macOS `process launch` needs it for shell expansion).
    - Runs `verify.py` to assert no forbidden dynamic dependencies remain.
@@ -108,19 +108,19 @@ Releases are triggered by pushing git tags:
    - `lldb` → `lldb_for_pwndbg/src/lldb_for_pwndbg/lldb.py`, `lldb-server` → `lldb_server.py`
    - All set `PYTHONPATH`/`PYTHONHOME`/`PYTHONNOUSERSITE` from the current interpreter, then `os.execve` the bundled binary. On Linux they resolve the dynamic loader from `/proc/self/maps` (per-arch table) and invoke it explicitly, because the binary's interpreter was patched out.
    - **GDB** (`gdb.py`): symlinks `libpython*.so/.dylib` into the venv's `lib/` if missing (`check_lib_python`), and injects `--data-directory`.
-   - **LLDB** (`lldb.py`): finds the current `libpython` and exports its path as `PYTHONLOADER_LIBPYTHON`, which the loader shim reads to `dlopen` it with `RTLD_GLOBAL` before any Python C API call. On Linux it also points `LLDB_DEBUGSERVER_PATH` at the bundled `lldb-server`.
+   - **LLDB** (`lldb.py`): finds the current `libpython` and exports its path as `LLDB_PYTHON_LIBRARY`, which liblldb `dlopen`s (`RTLD_GLOBAL`) before loading its Python plugin. On Linux it also points `LLDB_DEBUGSERVER_PATH` at the bundled `lldb-server`.
 
-### Loader-shim / stub directories (LLDB version-agnostic mechanism)
+### LLDB dynamic script interpreter (one LLDB build, any Python ≥ 3.10)
 
-These tiny single-`.c` derivations (each with a `default.nix`) implement the "one LLDB binary, any Python" design:
-
-- **`libpython_loader_lldb/`** / **`libpython_loader_gdb/`**: a shim with a `__attribute__((constructor))` that reads `PYTHONLOADER_LIBPYTHON` from the env and `dlopen`s the real libpython with `RTLD_GLOBAL` before Python is used. On Linux it then `dlopen`s `_lldb.abi3.so` with `RTLD_NOW` so its Python relocations resolve against that libpython.
-- **`liblldb_stub/`**: an empty stub `.so`/`.dylib` (with a `version.map` matching the LLVM version) substituted in place of the real `liblldb` at link time so the `lldb` executable links without pulling in a concrete libpython transitively.
-- **`libpython_stub/`**: an empty stub libpython used on macOS at link time (resolved later via `-flat_namespace`).
+- With `LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS=ON` the Python script interpreter (incl. the SWIG wrapper) is a separate plugin, `liblldbPluginScriptInterpreterPython.so/.dylib`, linked with the Python C API left undefined (`-z undefs` on Linux, `-undefined dynamic_lookup` on macOS). liblldb doesn't link libpython: at startup PluginManager loads `liblldbPlugin*` from liblldb's directory, and before that liblldb `dlopen`s libpython from `$LLDB_PYTHON_LIBRARY` (`RTLD_GLOBAL`).
+- `_lldb.abi3.so` is an empty library (`lldb-python-module.c`, built in `lldb.nix`) depending on the plugin (Linux: `patchelf --add-needed` in `wheel.nix`, macOS: linked against it): upstream symlinks `_lldb` to the plugin, wheels can't hold symlinks and a copy would load the plugin twice. Python finds `PyInit__lldb` in the dependency.
+- `lldb-no-exclude-libs.patch`: zig rejects `--exclude-libs` and `--unresolved-symbols`. The tools link lldbHost/lldbUtility/LLVMSupport statically on top of liblldb; without hiding them the executable exports its (never initialized) copies and the plugin binds to them (segfault in `HostInfoBase::GetShlibDir`). The patch gives the tools a version script exporting only `_IO_stdin_used` instead (zig needs `zig/patches/elf-exe-version-script.patch` to pass it for executables), uses `-z undefs` for the plugin and links the terminfo library its static libedit needs.
+- Cross builds: `LLVM_NM` points at the build machine's `llvm-nm` (lists the symbols liblldb exports for the plugin).
+- `libpython_loader_gdb/` is a leftover, unused.
 
 ### `zig/` directory
 
-Custom Nix derivations that create a Zig-based toolchain (cc-wrapper + bintools-wrapper + stdenv) for every target. zig is nixpkgs' `zig_0_17` built from source with patches in `zig/patches/` for its Mach-O linker (`macho-bind-addend.patch`: per-entry bind addends, else boost.regex in source-highlight makes gdb abort at startup; `macho-flat-namespace.patch`: `-flat_namespace`, needed by LLDB).
+Custom Nix derivations that create a Zig-based toolchain (cc-wrapper + bintools-wrapper + stdenv) for every target. zig is nixpkgs' `zig_0_17` built from source with patches in `zig/patches/` for its Mach-O linker (`macho-bind-addend.patch`: per-entry bind addends, else boost.regex in source-highlight makes gdb abort at startup; `macho-flat-namespace.patch`: `-flat_namespace`) and its ELF lld invocation (`elf-exe-version-script.patch`: pass `--version-script` for executables too, needed by LLDB).
 
 macOS specifics (`zig/default.nix`):
 - bintools are llvm tools (`zig/bintools-darwin.nix`), no libc / apple-sdk in the wrappers;

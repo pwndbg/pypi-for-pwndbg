@@ -95,7 +95,8 @@ def main():
         )
 
     envs = os.environ.copy()
-    envs['PYTHONLOADER_LIBPYTHON'] = str(py_libpath)
+    # liblldb dlopen's this libpython before loading its Python plugin (PythonRuntimeLoader)
+    envs['LLDB_PYTHON_LIBRARY'] = str(py_libpath)
 
     if sys.version_info >= (3, 11):
         envs.setdefault("PYTHONNOUSERSITE", "1")

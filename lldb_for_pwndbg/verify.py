@@ -55,18 +55,19 @@ else:
     iter_deps = iter_elf_deps
 
 
-# libpython_loader.so/dylib is the shim that reads LLDB_LIBPYTHON at runtime
-# and dlopen's the real libpython - no version-specific dependency needed.
+# Nothing may depend on libpython: liblldb dlopen's it at runtime ($LLDB_PYTHON_LIBRARY), so
+# the same files work with every Python version: lldb -> liblldb, `_lldb` -> plugin -> liblldb
+# (Mach-O dylibs also list their own install name).
 libpython_dependencies = {
     "linux": [
-        "_lldb.abi3.so",
-        "liblldb_stub.so",
-        "libpython_loader_lldb.so",
+        re.compile(r"^liblldb\.so\.[0-9.]+(git)?$"),
+        "liblldbPluginScriptInterpreterPython.so",
     ],
     "darwin": [
         "_lldb.abi3.so",
-        "libpython_loader_lldb.dylib",
-        "@loader_path/libpython_stub.dylib",
+        "liblldbPluginScriptInterpreterPython.dylib",
+        "@loader_path/liblldbPluginScriptInterpreterPython.dylib",
+        re.compile(r"^(@loader_path/|@executable_path/\.\./\.\./\.\./lldb/native/)?liblldb\.[0-9.]+(git)?\.dylib$"),
     ],
 }[system.split("-")[1]]
 
@@ -137,7 +138,6 @@ allowlist_dependencies = {
         "/usr/lib/libobjc.A.dylib",
         "/usr/lib/libc++.1.dylib",
         "@loader_path/libcurl.4.dylib",
-        "@executable_path/../lib/libpython_loader_lldb.dylib",
     ],
     "aarch64-darwin": [
         "/usr/lib/libcompression.dylib",
@@ -149,7 +149,6 @@ allowlist_dependencies = {
         "/usr/lib/libobjc.A.dylib",
         "/usr/lib/libc++.1.dylib",
         "@loader_path/libcurl.4.dylib",
-        "@executable_path/../lib/libpython_loader_lldb.dylib",
     ],
 }[system]
 
