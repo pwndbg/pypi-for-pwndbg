@@ -43,10 +43,15 @@
             patchelf = pkgs.buildPackages.patchelf_0_19_3;
           }
         ));
-      # macOS: prebuilt CPython from python-build-standalone (CPython can't be cross-built for
-      # macOS; gdb/lldb only need headers + libpython), see python_pbs/
+      # macOS, linux-musl: prebuilt CPython from python-build-standalone (CPython can't be cross-built
+      # for macOS, nixpkgs' musl CPython cross build fails in its dependencies; gdb/lldb only need
+      # headers + libpython), see python_pbs/
       targetPython =
-        pkgs: v: if pkgs.stdenv.hostPlatform.isDarwin then pkgs.python-pbs.${v} else pkgs."python${v}";
+        pkgs: v:
+        if pkgs.stdenv.hostPlatform.isDarwin || pkgs.stdenv.hostPlatform.isMusl then
+          pkgs.python-pbs.${v}
+        else
+          pkgs."python${v}";
 
       fun_gdb =
         pkgs:
@@ -183,44 +188,58 @@
             };
           });
 
-          # python-build-standalone for macOS (see `targetPython`)
+          # python-build-standalone for macOS and linux-musl (see `targetPython`)
           python-pbs =
             let
               arch = final.stdenv.hostPlatform.parsed.cpu.name;
+              triple =
+                if final.stdenv.hostPlatform.isDarwin then "${arch}-apple-darwin" else "${arch}-unknown-linux-musl";
               pbs =
                 tag: version: sha256:
                 final.callPackage ./python_pbs {
                   pythonVersion = lib.versions.majorMinor version;
                   inherit version;
-                  sha256 = sha256.${arch};
-                  url = "https://github.com/astral-sh/python-build-standalone/releases/download/${tag}/cpython-${version}%2B${tag}-${arch}-apple-darwin-install_only_stripped.tar.gz";
+                  sha256 = sha256.${triple};
+                  url = "https://github.com/astral-sh/python-build-standalone/releases/download/${tag}/cpython-${version}%2B${tag}-${triple}-install_only_stripped.tar.gz";
                 };
             in
             {
               # last release with 3.10
               "310" = pbs "20261009" "3.10.22" {
-                aarch64 = "056952e8ee266df0dc4e595a88a0d691efe0d6af7cd9e772b89e5efd276ead79";
-                x86_64 = "7c579c3d9913a36b86a63772704cc08960de9b819b8915455218a536dbd4f3f2";
+                "aarch64-apple-darwin" = "056952e8ee266df0dc4e595a88a0d691efe0d6af7cd9e772b89e5efd276ead79";
+                "x86_64-apple-darwin" = "7c579c3d9913a36b86a63772704cc08960de9b819b8915455218a536dbd4f3f2";
+                "aarch64-unknown-linux-musl" = "7e6c860e0f755f173d5e3e3ab139cdb2962d9273920423f322ef7ef8059b0c17";
+                "x86_64-unknown-linux-musl" = "21b3ba59c9564f7e87d647a46d20ceca068979796e5dc5a70ef4009aad92efc0";
               };
               "311" = pbs "20261124" "3.11.18" {
-                aarch64 = "e9840948169972436f80241773458cdb95923a639f652c01bdc3f1066e45f113";
-                x86_64 = "3dd4e8c5fb66e8fa9bfcf5cb79d1c199d95aa04e93f9eedcc341e9622812165f";
+                "aarch64-apple-darwin" = "e9840948169972436f80241773458cdb95923a639f652c01bdc3f1066e45f113";
+                "x86_64-apple-darwin" = "3dd4e8c5fb66e8fa9bfcf5cb79d1c199d95aa04e93f9eedcc341e9622812165f";
+                "aarch64-unknown-linux-musl" = "c93c170dc626ca9be0b04f9796d06c64c73e26625b74d41da2631240a4c401f4";
+                "x86_64-unknown-linux-musl" = "f02ac421d90d5168d956d058c4cf22ea4dab8c727f8387099bff488af1cc39b7";
               };
               "312" = pbs "20261124" "3.12.16" {
-                aarch64 = "9d6d9d0d85feda3f9cb4eb3e048f0fed21ed280feda087927eaa4fbc7124826f";
-                x86_64 = "6d7ef4efa1adf65f312e6e865040ce03ef8a4bd7e1b45415193295c9ffc0dbdd";
+                "aarch64-apple-darwin" = "9d6d9d0d85feda3f9cb4eb3e048f0fed21ed280feda087927eaa4fbc7124826f";
+                "x86_64-apple-darwin" = "6d7ef4efa1adf65f312e6e865040ce03ef8a4bd7e1b45415193295c9ffc0dbdd";
+                "aarch64-unknown-linux-musl" = "58c596296e8d5a60474e04ff2d9ae601d706860cde2e5a92f065c57d2ce90b2b";
+                "x86_64-unknown-linux-musl" = "da7afb8381ddd5c4356c9c09cd54fe2f79f868c181f04df94264e7965f472db7";
               };
               "313" = pbs "20261124" "3.13.18" {
-                aarch64 = "296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967";
-                x86_64 = "bb16e167ec9e38368118ce3e43ba2c7852fea2cdba16e1852555a8997747f78a";
+                "aarch64-apple-darwin" = "296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967";
+                "x86_64-apple-darwin" = "bb16e167ec9e38368118ce3e43ba2c7852fea2cdba16e1852555a8997747f78a";
+                "aarch64-unknown-linux-musl" = "e057c4cc569f259d3435de376e5d88b7ed01055de17f6e5274aca2ad44258ffd";
+                "x86_64-unknown-linux-musl" = "a303b0eb46eed7e2f23ff38f4a0237f02f2954cf2e909b27dc4dc582b099ad50";
               };
               "314" = pbs "20261124" "3.14.10" {
-                aarch64 = "81fca81fcc8a715288fd12286b66bbdaaf4a0db6818bc91826ddbcffae2ac2cf";
-                x86_64 = "8198777467d9d3900417dc1cfd9d512956deaebabe293d08aea5cfa5c70d6957";
+                "aarch64-apple-darwin" = "81fca81fcc8a715288fd12286b66bbdaaf4a0db6818bc91826ddbcffae2ac2cf";
+                "x86_64-apple-darwin" = "8198777467d9d3900417dc1cfd9d512956deaebabe293d08aea5cfa5c70d6957";
+                "aarch64-unknown-linux-musl" = "802d7af9b1cc34dd7c244fd779f942766fc5bc4b0552dce04761a182b8b46d95";
+                "x86_64-unknown-linux-musl" = "2a72041fae1fad4084e976a86ea64c0afec3d3b8ef76042d7e98c99d11032710";
               };
               "315" = pbs "20261124" "3.15.2" {
-                aarch64 = "2cc8874f034f7a0deff879530020108ebe6d318f5e8c6689673a866ab5fb7fdc";
-                x86_64 = "f076837c5fb804e6f200841c3be3b2050633f7e19ea97934f81fd9727ada6b71";
+                "aarch64-apple-darwin" = "2cc8874f034f7a0deff879530020108ebe6d318f5e8c6689673a866ab5fb7fdc";
+                "x86_64-apple-darwin" = "f076837c5fb804e6f200841c3be3b2050633f7e19ea97934f81fd9727ada6b71";
+                "aarch64-unknown-linux-musl" = "64786e91bbd687c003c3e6b3dc4a616bc379164dd923f3b38745af650df1eca6";
+                "x86_64-unknown-linux-musl" = "2f3a1407f26d14938b592de39195e0de78de501268beac14dbc8be3b14b9c6e4";
               };
             };
 

@@ -1,6 +1,7 @@
-# Prebuilt macOS CPython (python-build-standalone) to build gdb against: CPython's configure
-# doesn't support cross builds for macOS (gdb for macOS is built on Linux too), and gdb only needs
-# the headers and libpython to link against (at runtime libpython comes from the user's venv).
+# Prebuilt CPython (python-build-standalone) for macOS and linux-musl to build gdb/lldb against:
+# CPython's configure doesn't support cross builds for macOS (macOS is built on Linux too),
+# nixpkgs' musl cross build fails in its dependencies (tzdata, tcl, ...), and only the headers and
+# libpython are needed to link against (at runtime libpython comes from the user's venv).
 {
   lib,
   stdenvNoCC,
@@ -27,7 +28,7 @@ let
       runHook preInstall
       mkdir -p $out/lib
       cp -r include $out/include
-      cp lib/libpython${pythonVersion}.dylib $out/lib/
+      cp -P lib/libpython${pythonVersion}.* $out/lib/ # .dylib / .so, .so.1.0
       runHook postInstall
     '';
 
