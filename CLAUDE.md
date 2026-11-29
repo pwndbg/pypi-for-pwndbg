@@ -68,6 +68,10 @@ pytest -vvv tests/test_images.py
 pytest -vvv tests/test_images.py -k "ubuntu_22.04"
 ```
 
+## CI
+
+`.github/workflows/pypi.yml` cross-builds every target on `ubuntu-24.04-arm` (one matrix entry per `packages.aarch64-linux.pkgsCross.<target>`, macOS and linux-musl included; musl for gdb only). `build-gdb.yml` builds all Python versions of one target, `build-lldb.yml` only 310 (abi3).
+
 ## Versioning and Releases
 
 Version format: `{upstream_version}.post{N}` (stable) or `{upstream_version}.dev{YYMMDD}` (dev).
@@ -85,7 +89,7 @@ Releases are triggered by pushing git tags:
 1. **`gdb_for_pwndbg/gdb.nix`** / **`lldb_for_pwndbg/lldb.nix`**: Builds the debugger binary from source.
    - Everything is compiled with Zig as CC (via `zig/`, stdenvs `portableStdenv` / `portableStaticStdenv` in `flake.nix`): on **Linux** it enforces glibc 2.28 (2.32 ppc64le, 2.36 loongarch64) and links all dependencies statically except glibc itself; on **macOS** it targets macOS 11.0 with zig's own libSystem stubs and a statically linked libc++. All the `*-static` dependencies (ncurses, libxml2, openssl, curl, expat, libedit, …) are defined in the `overlay` in `flake.nix`.
    - **macOS is also cross-built from Linux**: `replaceCrossStdenv` (nixpkgs config, `flake.nix`) swaps nixpkgs' darwin cross stdenv (clang + cctools + apple-sdk, which doesn't even evaluate on Linux) for the zig one. The same zig toolchain is used for native macOS builds.
-   - **Python on macOS** comes from python-build-standalone (`python_pbs/`, `targetPython` in `flake.nix`), not nixpkgs: CPython can't be cross-built for macOS and only headers + libpython are needed. gdb gets a script standing in for python-config (`gdbPythonConfig`); LLDB's cmake uses a build-machine Python of the same version (`pythonOnBuildForHost`).
+   - **Python on macOS and linux-musl** comes from python-build-standalone (`python_pbs/`, `targetPython` in `flake.nix`), not nixpkgs: CPython can't be cross-built for macOS, nixpkgs' musl cross build fails in its dependencies, and only headers + libpython are needed. gdb gets a script standing in for python-config (`gdbPythonConfig`); LLDB's cmake uses a build-machine Python of the same version (`pythonOnBuildForHost`).
    - **LLDB** is built so libpython is *not* hard-linked: on Linux it links with `-Wl,-z,lazy` and replaces the `liblldb.so` NEEDED entry, on macOS it links against `libpython_stub` with `-flat_namespace -undefined dynamic_lookup`. The real libpython is supplied at runtime by the loader shim (see below). This is what makes the single `abi3` wheel work across Python versions.
 
 2. **`gdb_for_pwndbg/wheel.nix`** / **`lldb_for_pwndbg/wheel.nix`**: Wraps the built binary into a Python wheel.
@@ -143,11 +147,12 @@ To update upstream versions, edit `flake.nix`:
 
 Update `version`, `pypiVersion`, and the `src` hash (use `nix-prefetch-url` or `nix-prefetch-git`).
 
-python-build-standalone versions/hashes for macOS (aarch64 + x86_64) are in `python-pbs` in `flake.nix` (3.10 only exists up to release `20261009`).
+python-build-standalone versions/hashes for macOS and linux-musl (aarch64 + x86_64, keyed by triple) are in `python-pbs` in `flake.nix` (3.10 only exists up to release `20261009`).
 
 ## Supported targets
 
 - Linux glibc ≥ 2.28: x86_64, aarch64, s390x, i686
 - Linux glibc ≥ 2.31: armv7l · ≥ 2.32: powerpc64le · ≥ 2.36: loongarch64 · ≥ 2.39: riscv64
+- Linux musl ≥ 1.2: x86_64, aarch64 — **GDB only** (`pkgsCross.musl64`, `pkgsCross.aarch64-multiplatform-musl`; `musllinux_1_2_*` wheels)
 - macOS ≥ 11.0: x86_64, aarch64
-- **Not** supported: linux-musl, Windows
+- **Not** supported: LLDB on linux-musl, Windows

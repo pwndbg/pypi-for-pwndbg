@@ -75,7 +75,8 @@ jobs:
           fi
         shell: bash
 
-  releases-gdb-linux:
+  # Everything is cross-built on aarch64-linux, macOS included (zig toolchain, see flake.nix).
+  releases-gdb:
     needs: determine-build-type
     if: ${{ startsWith(needs.determine-build-type.outputs.buildType, 'gdb') }}
     strategy:
@@ -93,28 +94,19 @@ jobs:
           packages.aarch64-linux.pkgsCross.s390x,
           packages.aarch64-linux.pkgsCross.powernv,
           packages.aarch64-linux.pkgsCross.loongarch64-linux,
+          # linux-musl (gdb only)
+          packages.aarch64-linux.pkgsCross.aarch64-multiplatform-musl,
+          packages.aarch64-linux.pkgsCross.musl64,
+          # macOS
+          packages.aarch64-linux.pkgsCross.aarch64-darwin,
+          packages.aarch64-linux.pkgsCross.x86_64-darwin,
         ]
     uses: ./.github/workflows/build-gdb.yml
     with:
       os: ${{ matrix.os }}
       attribute: ${{ matrix.architecture }}.wheel-${{ needs.determine-build-type.outputs.buildType }}-for-pwndbg
 
-  releases-gdb-macos:
-    needs: determine-build-type
-    if: ${{ startsWith(needs.determine-build-type.outputs.buildType, 'gdb') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [
-          macos-15-intel,  # x86_64-darwin
-          macos-15,  # aarch64-darwin
-        ]
-    uses: ./.github/workflows/build-gdb.yml
-    with:
-      os: ${{ matrix.os }}
-      attribute: wheel-${{ needs.determine-build-type.outputs.buildType }}-for-pwndbg
-
-  releases-lldb-linux:
+  releases-lldb:
     needs: determine-build-type
     if: ${{ startsWith(needs.determine-build-type.outputs.buildType, 'lldb') }}
     strategy:
@@ -132,23 +124,11 @@ jobs:
           packages.aarch64-linux.pkgsCross.s390x,
           packages.aarch64-linux.pkgsCross.powernv,
           packages.aarch64-linux.pkgsCross.loongarch64-linux,
+          # macOS
+          packages.aarch64-linux.pkgsCross.aarch64-darwin,
+          packages.aarch64-linux.pkgsCross.x86_64-darwin,
         ]
     uses: ./.github/workflows/build-lldb.yml
     with:
       os: ${{ matrix.os }}
       attribute: ${{ matrix.architecture }}.wheel-${{ needs.determine-build-type.outputs.buildType }}-for-pwndbg
-
-  releases-lldb-macos:
-    needs: determine-build-type
-    if: ${{ startsWith(needs.determine-build-type.outputs.buildType, 'lldb') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [
-          macos-15-intel,  # x86_64-darwin
-          macos-15,  # aarch64-darwin
-        ]
-    uses: ./.github/workflows/build-lldb.yml
-    with:
-      os: ${{ matrix.os }}
-      attribute: wheel-${{ needs.determine-build-type.outputs.buildType }}-for-pwndbg
