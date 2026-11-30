@@ -1,0 +1,22 @@
+Don't fflush the debugger's input when handing it to Python as sys.stdin.
+
+ScriptInterpreterPython's SetStdHandle() flushes the file it wraps for
+sys.stdin/stdout/stderr. For stdin, with -o commands (or a script on stdin),
+that's a pipe: glibc keeps the buffered data when it can't seek back, musl
+drops it, so everything after the first `script` command is lost and lldb
+exits at the EOF. fflush on an input stream is undefined in C anyway.
+
+--- a/lldb/source/Plugins/ScriptInterpreter/Python/ScriptInterpreterPython.cpp
++++ b/lldb/source/Plugins/ScriptInterpreter/Python/ScriptInterpreterPython.cpp
+@@ -1129,7 +1129,10 @@
+     return true;
+ 
+   // Flush the file before giving it to python to avoid interleaved output.
+-  file.Flush();
++  // Not sys.stdin: fflush on an input stream is undefined, and musl drops the
++  // buffered input of an unseekable one (the pipe -o commands come through).
++  if (mode[0] != 'r')
++    file.Flush();
+ 
+   PythonDictionary &sys_module_dict = GetSysModuleDictionary();
+ 
