@@ -60,7 +60,7 @@
           pkgs.callPackage ./gdb_for_pwndbg/gdb.nix {
             python3 = targetPython pkgs v;
             version = "18.1";
-            pypiVersion = "18.1.0.post3";
+            pypiVersion = "18.1.0.post4";
             src = pkgs.fetchurl {
               url = "mirror://gnu/gdb/gdb-18.1.tar.xz";
               hash = "sha256-zZ/D/itHdDhA5CwVktPYf4MC6xhjnAuLS6CJgALiNI8=";
@@ -99,13 +99,13 @@
           v:
           pkgs.callPackage ./lldb_for_pwndbg/lldb.nix {
             python3 = targetPython pkgs v;
-            version = "23.1.0";
-            pypiVersion = "23.1.0.post2";
+            version = "23.1.6";
+            pypiVersion = "23.1.6.post1";
             monorepoSrc = pkgs.fetchFromGitHub {
               owner = "llvm";
               repo = "llvm-project";
-              rev = "llvmorg-23.1.0";
-              hash = "sha256-Astfi1UDDcydyws3Q1sELqho/PxiNN/tvCtmCGj5FoE=";
+              rev = "llvmorg-23.1.6";
+              hash = "sha256-zhZdCo2xbt9G9wKTsLsjDZcdA+zn+fi9ygd0hkNe3Rc=";
             };
             patches = [ ];
           }
