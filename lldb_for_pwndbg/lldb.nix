@@ -86,6 +86,9 @@ portableStdenv.mkDerivation (finalAttrs: {
     # Breakpoints take effect when set, not when the process next resumes.
     # see: https://github.com/llvm/llvm-project/issues/216000
     ./patches/lldb-no-delayed-breakpoints.patch
+
+    # musl: commands after the first `script` were dropped (fflush on the input pipe)
+    ./patches/lldb-no-fflush-input.patch
   ]
   ++ patches;
 

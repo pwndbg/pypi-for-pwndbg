@@ -494,7 +494,16 @@
 
           libedit-static =
             (makeStatic (prev.libedit.override { ncurses = final.ncurses-static; })).overrideAttrs
-              { propagatedBuildInputs = [ final.ncurses-static ]; };
+              (old: {
+                propagatedBuildInputs = [ final.ncurses-static ];
+                # musl's wchar_t is ISO 10646, but only gcc pre-includes the stdc-predef.h that
+                # says so; nixpkgs defines it for musl only with `stdenv.cc.isClang` (not zig's)
+                env =
+                  old.env
+                  // lib.optionalAttrs final.stdenv.hostPlatform.isMusl {
+                    NIX_CFLAGS_COMPILE = "-D__STDC_ISO_10646__=201103L";
+                  };
+              });
 
           # OpenSSL without DSO/engine support for static linking into liblldb.so.
           # - no-engine/no-dso: avoid dlopen dependency (-Wl,-z,defs issue)

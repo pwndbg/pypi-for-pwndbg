@@ -48,7 +48,7 @@ where `post{fix_number}` indicates our patch or fix release.
 - linux (glibc 2.32>=), powerpc64le
 - linux (glibc 2.36>=), loongarch64
 - linux (glibc 2.39>=), riscv64
-- linux-musl (musl 1.2>=), x86_64, aarch64 — GDB only (e.g. Alpine)
+- linux-musl (musl 1.2>=), x86_64, aarch64 (e.g. Alpine)
 - macos (11.0>=), x86_64, aarch64
 
 
@@ -102,5 +102,4 @@ through `$TERMINFO`; ncurses itself only knows them as `kitty` / `ghostty`.
 
 
 ## What is missing:
-- LLDB for linux-musl
 - windows is not supported

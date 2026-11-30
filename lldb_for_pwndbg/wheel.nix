@@ -28,7 +28,18 @@ let
   lldbMajorMinorVersion = "${builtins.elemAt lldbMajorMinorVersionArr 0}.${builtins.elemAt lldbMajorMinorVersionArr 1}${lldbPatchSuffix}";
 
   removeDot = str: builtins.replaceStrings [ "." ] [ "" ] str;
-  interpreterPath =
+  system = stdenv.targetPlatform.system;
+  isMusl = stdenv.targetPlatform.isMusl;
+  # verify.py's allowlist key
+  verifySystem = system + lib.optionalString isMusl "-musl";
+  # musl's loader is also its libc: /lib/ld-musl-<arch>.so.1
+  muslLoaderArch =
+    {
+      "x86_64-linux" = "x86_64";
+      "aarch64-linux" = "aarch64";
+    }
+    .${system};
+  glibcInterpreterPath =
     {
       "x86_64-linux" = "/lib64/ld-linux-x86-64.so.2";
       "aarch64-linux" = "/lib/ld-linux-aarch64.so.1";
@@ -43,8 +54,9 @@ let
       "x86_64-darwin" = "";
       "aarch64-darwin" = "";
     }
-    .${stdenv.targetPlatform.system};
-  wheelType =
+    .${system};
+  interpreterPath = if isMusl then "/lib/ld-musl-${muslLoaderArch}.so.1" else glibcInterpreterPath;
+  glibcWheelType =
     {
       "x86_64-linux" = "manylinux_2_28_x86_64";
       "aarch64-linux" = "manylinux_2_28_aarch64";
@@ -59,7 +71,13 @@ let
       "x86_64-darwin" = "macosx_11_0_x86_64"; # zig: macOS >= 11.0
       "aarch64-darwin" = "macosx_11_0_arm64";
     }
-    .${stdenv.targetPlatform.system};
+    .${system};
+  # musl 1.2 (time64): zig's bundled musl
+  wheelType =
+    if isMusl then
+      "musllinux_1_2_${lib.head (builtins.match "manylinux_[0-9]+_[0-9]+_(.*)" glibcWheelType)}"
+    else
+      glibcWheelType;
 
   final =
     runCommand "build-wheel"
@@ -138,8 +156,11 @@ let
                         $native/$lldb_python_so
 
             patchelf --set-interpreter ${interpreterPath} ./src/lldb_for_pwndbg/_vendor/bin/lldb
-            patchelf --set-interpreter ${interpreterPath} ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
-            patchelf --remove-rpath ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
+            # lldb-server doesn't link liblldb: on musl zig links it fully static (no interpreter)
+            if patchelf --print-interpreter ./src/lldb_for_pwndbg/_vendor/bin/lldb-server >/dev/null 2>&1; then
+                patchelf --set-interpreter ${interpreterPath} ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
+                patchelf --remove-rpath ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
+            fi
             patchelf --set-rpath '$ORIGIN/../../../lldb/native' ./src/lldb_for_pwndbg/_vendor/bin/lldb
         else
             native=./src/lldb/native
@@ -237,21 +258,25 @@ let
             done
         fi
 
-        python3 ${./verify.py} ${stdenv.targetPlatform.system} ./src/lldb_for_pwndbg/_vendor/bin/lldb
+        python3 ${./verify.py} ${verifySystem} ./src/lldb_for_pwndbg/_vendor/bin/lldb
         if [ "$IS_LINUX" -eq 1 ]; then
-            python3 ${./verify.py} ${stdenv.targetPlatform.system} ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
+            python3 ${./verify.py} ${verifySystem} ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
         fi
-        python3 ${./verify.py} ${stdenv.targetPlatform.system} ./src/lldb/native/$lldb_python_so
+        python3 ${./verify.py} ${verifySystem} ./src/lldb/native/$lldb_python_so
         if [ "$IS_LINUX" -eq 1 ]; then
-            python3 ${./verify.py} ${stdenv.targetPlatform.system} $native/$liblldb
-            python3 ${./verify.py} ${stdenv.targetPlatform.system} $native/liblldbPluginScriptInterpreterPython.so
+            python3 ${./verify.py} ${verifySystem} $native/$liblldb
+            python3 ${./verify.py} ${verifySystem} $native/liblldbPluginScriptInterpreterPython.so
 
             # the plugin is linked with -z undefs (for the Python C API): anything else left
-            # undefined has to come from liblldb or glibc (versioned)
+            # undefined has to come from liblldb or libc (glibc: versioned symbols; musl: the
+            # symbols zig's libc.so stub for it defines)
             missing=$(comm -23 \
                 <(llvm-nm -D --undefined-only $native/liblldbPluginScriptInterpreterPython.so \
                     | awk '$1 == "U" && $2 !~ /@/ { print $2 }' | grep -vE '^_?Py' | sort -u) \
-                <(llvm-nm -D --defined-only $native/$liblldb | awk '{ print $3 }' | sed 's/@.*//' | sort -u))
+                <({
+                    llvm-nm -D --defined-only $native/$liblldb | awk '{ print $3 }' | sed 's/@.*//'
+                    ${lib.optionalString isMusl "sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\):$/\\1/p' ${lldb_drv.stdenv.cc.cc.zig}/lib/zig/libc/musl/libc.S"}
+                } | sort -u))
             if [ -n "$missing" ]; then
                 echo "liblldbPluginScriptInterpreterPython.so: unresolved symbols:" $missing
                 exit 1
@@ -266,9 +291,9 @@ let
                 exit 1
             fi
         else
-            python3 ${./verify.py} ${stdenv.targetPlatform.system} ./src/lldb/native/lldb-argdumper
-            python3 ${./verify.py} ${stdenv.targetPlatform.system} $native/$liblldb
-            python3 ${./verify.py} ${stdenv.targetPlatform.system} $native/$plugin
+            python3 ${./verify.py} ${verifySystem} ./src/lldb/native/lldb-argdumper
+            python3 ${./verify.py} ${verifySystem} $native/$liblldb
+            python3 ${./verify.py} ${verifySystem} $native/$plugin
 
             # the plugin is linked with -undefined dynamic_lookup (for the Python C API)
             dynamic=$(llvm-nm -m --undefined-only $native/$plugin \

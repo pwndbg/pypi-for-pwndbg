@@ -10,7 +10,8 @@ zig cc rejects some linker options lldb 23 uses ("error: unsupported linker arg"
    executable's never-initialized copy -> segfault in HostInfoBase::GetShlibDir().
 
    A version script exporting nothing does the same for an executable (zig passes it
-   to lld with zig/patches/elf-exe-version-script.patch).
+   to lld with zig/patches/elf-exe-version-script.patch). Except glibc's
+   _IO_stdin_used, as a pattern: lld rejects naming a symbol that doesn't exist (musl).
 
 2. --unresolved-symbols=ignore-all, which lets the Python script interpreter plugin
    leave the Python C API undefined (libpython is dlopen'd at runtime). -z undefs
@@ -26,10 +27,10 @@ zig cc rejects some linker options lldb 23 uses ("error: unsupported linker arg"
  function(lldb_prevent_liblldb_symbol_interposition name)
    if(UNIX AND NOT APPLE)
 -    target_link_options(${name} PRIVATE "LINKER:--exclude-libs,ALL")
-+    # zig cc rejects --exclude-libs: export nothing but _IO_stdin_used (glibc checks it on
-+    # i686) with a version script instead (needs zig/patches/elf-exe-version-script.patch)
++    # zig cc rejects --exclude-libs: export nothing but glibc's _IO_stdin_used (checked on
++    # i686; a pattern, musl has none) with a version script instead (needs zig/patches/elf-exe-version-script.patch)
 +    set(map "${CMAKE_CURRENT_BINARY_DIR}/${name}-exports.map")
-+    file(WRITE "${map}" "{ global: _IO_stdin_used; local: *; };\n")
++    file(WRITE "${map}" "{ global: _IO_stdin_used*; local: *; };\n")
 +    target_link_options(${name} PRIVATE "LINKER:--version-script,${map}")
    endif()
  endfunction()

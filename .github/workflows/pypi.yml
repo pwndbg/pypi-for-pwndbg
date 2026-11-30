@@ -126,7 +126,7 @@ jobs:
           packages.aarch64-linux.pkgsCross.s390x,
           packages.aarch64-linux.pkgsCross.powernv,
           packages.aarch64-linux.pkgsCross.loongarch64-linux,
-          # linux-musl (gdb only)
+          # linux-musl
           packages.aarch64-linux.pkgsCross.aarch64-multiplatform-musl,
           packages.aarch64-linux.pkgsCross.musl64,
           # macOS
@@ -157,6 +157,9 @@ jobs:
           packages.aarch64-linux.pkgsCross.s390x,
           packages.aarch64-linux.pkgsCross.powernv,
           packages.aarch64-linux.pkgsCross.loongarch64-linux,
+          # linux-musl
+          packages.aarch64-linux.pkgsCross.aarch64-multiplatform-musl,
+          packages.aarch64-linux.pkgsCross.musl64,
           # macOS
           packages.aarch64-linux.pkgsCross.aarch64-darwin,
           packages.aarch64-linux.pkgsCross.x86_64-darwin,

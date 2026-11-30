@@ -40,6 +40,9 @@ def iter_macho_deps(exe: Path) -> typing.Iterator[Path]:
         yield lib_path
 
 def iter_elf_deps(exe: Path) -> typing.Iterator[Path]:
+    result = subprocess.run(["patchelf", "--print-needed", str(exe)], capture_output=True)
+    if result.returncode != 0 and b"statically linked" in result.stderr:
+        return  # no dynamic dependencies at all (e.g. lldb-server on musl)
     for line in run(["patchelf", "--print-needed", str(exe)]).splitlines():
         line = line.strip()
         if not line:
@@ -127,6 +130,15 @@ allowlist_dependencies = {
         "libc.so.6",
         "libdl.so.2",
         "ld-linux.so.2",
+    ],
+    # musl: libc and the dynamic loader are one library
+    "x86_64-linux-musl": [
+        "libc.so",
+        "ld-musl-x86_64.so.1",
+    ],
+    "aarch64-linux-musl": [
+        "libc.so",
+        "ld-musl-aarch64.so.1",
     ],
     "x86_64-darwin": [
         "/usr/lib/libcompression.dylib",
