@@ -70,7 +70,7 @@ pytest -vvv tests/test_images.py -k "ubuntu_22.04"
 
 ## CI
 
-`.github/workflows/pypi.yml` cross-builds every target on `ubuntu-24.04-arm` (one matrix entry per `packages.aarch64-linux.pkgsCross.<target>`, macOS and linux-musl included; musl for gdb only). `build-gdb.yml` builds all Python versions of one target, `build-lldb.yml` only 310 (abi3).
+`.github/workflows/pypi.yml` cross-builds every target on `ubuntu-24.04-arm` (one matrix entry per `packages.aarch64-linux.pkgsCross.<target>`, macOS and linux-musl included). `build-gdb.yml` builds all Python versions of one target, `build-lldb.yml` only 310 (abi3).
 
 The patched zig (`packages.<system>.zig`) is the same derivation for every target. The `zig-cache` job builds it once and stores just its closure (~80 MB, a `file://` binary cache via `nix copy`) in the GitHub Actions cache under `zig-<drv hash>`; the build jobs restore it and `nix copy --no-check-sigs --from` it before building. Nothing else is cached. GitHub's cache is scoped per ref, so a tag run builds zig once (unless the default branch already has that key).
 
@@ -114,7 +114,8 @@ Releases are triggered by pushing git tags:
 
 - With `LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS=ON` the Python script interpreter (incl. the SWIG wrapper) is a separate plugin, `liblldbPluginScriptInterpreterPython.so/.dylib`, linked with the Python C API left undefined (`-z undefs` on Linux, `-undefined dynamic_lookup` on macOS). liblldb doesn't link libpython: at startup PluginManager loads `liblldbPlugin*` from liblldb's directory, and before that liblldb `dlopen`s libpython from `$LLDB_PYTHON_LIBRARY` (`RTLD_GLOBAL`).
 - `_lldb.abi3.so` is an empty library (`lldb-python-module.c`, built in `lldb.nix`) depending on the plugin (Linux: `patchelf --add-needed` in `wheel.nix`, macOS: linked against it): upstream symlinks `_lldb` to the plugin, wheels can't hold symlinks and a copy would load the plugin twice. Python finds `PyInit__lldb` in the dependency.
-- `lldb-no-exclude-libs.patch`: zig rejects `--exclude-libs` and `--unresolved-symbols`. The tools link lldbHost/lldbUtility/LLVMSupport statically on top of liblldb; without hiding them the executable exports its (never initialized) copies and the plugin binds to them (segfault in `HostInfoBase::GetShlibDir`). The patch gives the tools a version script exporting only `_IO_stdin_used` instead (zig needs `zig/patches/elf-exe-version-script.patch` to pass it for executables), uses `-z undefs` for the plugin and links the terminfo library its static libedit needs.
+- `lldb-no-fflush-input.patch`: `SetStdHandle` no longer `fflush`es the input it hands to Python as `sys.stdin`; musl drops the buffered input of a pipe there, so everything after the first `script` of `-o` commands was lost.
+- `lldb-no-exclude-libs.patch`: zig rejects `--exclude-libs` and `--unresolved-symbols`. The tools link lldbHost/lldbUtility/LLVMSupport statically on top of liblldb; without hiding them the executable exports its (never initialized) copies and the plugin binds to them (segfault in `HostInfoBase::GetShlibDir`). The patch gives the tools a version script exporting only `_IO_stdin_used*` (glibc; a pattern since musl has none) instead (zig needs `zig/patches/elf-exe-version-script.patch` to pass it for executables), uses `-z undefs` for the plugin and links the terminfo library its static libedit needs.
 - Cross builds: `LLVM_NM` points at the build machine's `llvm-nm` (lists the symbols liblldb exports for the plugin).
 - `libpython_loader_gdb/` is a leftover, unused.
 
@@ -155,6 +156,6 @@ python-build-standalone versions/hashes for macOS and linux-musl (aarch64 + x86_
 
 - Linux glibc ≥ 2.28: x86_64, aarch64, s390x, i686
 - Linux glibc ≥ 2.31: armv7l · ≥ 2.32: powerpc64le · ≥ 2.36: loongarch64 · ≥ 2.39: riscv64
-- Linux musl ≥ 1.2: x86_64, aarch64 — **GDB only** (`pkgsCross.musl64`, `pkgsCross.aarch64-multiplatform-musl`; `musllinux_1_2_*` wheels)
+- Linux musl ≥ 1.2: x86_64, aarch64 (`pkgsCross.musl64`, `pkgsCross.aarch64-multiplatform-musl`; `musllinux_1_2_*` wheels)
 - macOS ≥ 11.0: x86_64, aarch64
-- **Not** supported: LLDB on linux-musl, Windows
+- **Not** supported: Windows
