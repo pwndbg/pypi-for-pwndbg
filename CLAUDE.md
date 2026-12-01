@@ -127,12 +127,13 @@ macOS specifics (`zig/default.nix`):
 - bintools are llvm tools (`zig/bintools-darwin.nix`), no libc / apple-sdk in the wrappers;
 - frameworks (`-F`) and headers zig lacks (`-idirafter`, e.g. `mach/mach_vm.h`) come from the raw Apple SDK (`apple-sdk.src`), plus `libobjc.tbd` (re-exported by CoreFoundation); the SDK path is exposed as `stdenv.cc.cc.darwinSdkroot` (LLDB passes it as `CMAKE_FRAMEWORK_PATH`);
 - zig's own libc headers are searched before the packages' `-isystem` dirs (and clang drops a `-I` that is also given as `-isystem`), hence libiconv-static's setup hook adds `-I` for a separate `include/gnu-iconv` dir.
+- zig's libc headers and `libSystem.tbd` come from the newest macOS SDK, but we target macOS 11.0: autoconf's `AC_CHECK_FUNCS` (link-only) "finds" newer APIs, and clang weak-imports them, so they are NULL on older macOS. gdb is built with `-Werror=unguarded-availability` and has `pipe2` (macOS 27) / `strchrnul` (macOS 15.4) forced off in `preConfigure` (gdb 18.1.0.post4 segfaulted at startup on macOS < 27 because of `pipe2`).
 
 Other overlay workarounds for macOS targets: `fixDarwinDylibNames` meta, `zstd-static` (no host grep), `openssl-static` (`darwin64-x86_64-cc`, no re-signing), `gmp-static` on x86_64-darwin (`--disable-assembly`: zig rejects its 1-byte branch relocations), curl `--with-apple-sectrust`.
 
 ### `verify.py` (in each package)
 
-Sanity-checks the built binary's dynamic dependencies against a strict allowlist (only glibc system libraries + the correct `libpython`). Fails the Nix build if any unexpected `.so`/`.dylib` dependency is found.
+Sanity-checks the built binary's dynamic dependencies against a strict allowlist (only glibc system libraries + the correct `libpython`). Fails the Nix build if any unexpected `.so`/`.dylib` dependency is found. For macOS, gdb's `verify.py` also rejects weak imports (`llvm-nm -m`, C++ `__Z*` symbols excepted): an API newer than the deployment target.
 
 ### Runtime lookups of the static libraries
 

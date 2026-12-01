@@ -118,6 +118,10 @@ portableStdenv.mkDerivation (finalAttrs: {
       "-Wl,--build-id=sha1"
     ]
     ++ lib.optionals stdenv.targetPlatform.isDarwin [
+      # zig's libc headers come from the newest macOS SDK, while we target macOS 11.0: clang
+      # weak-imports anything newer, and calling it on an older macOS jumps to NULL. Make any
+      # use of such an API without an availability check a build error instead.
+      "-Werror=unguarded-availability"
     ]
   );
 
@@ -125,7 +129,20 @@ portableStdenv.mkDerivation (finalAttrs: {
     # source-highlight/guile are probed with `AC_PATH_PROG(..., pkg-config)`, which misses the
     # target-prefixed pkg-config of cross builds
     export ac_cv_path_pkg_config_prog_path=$(command -v "$PKG_CONFIG")
-
+  ''
+  + lib.optionalString stdenv.targetPlatform.isDarwin ''
+    # AC_CHECK_FUNCS only links a dummy call, which succeeds against zig's (newest SDK)
+    # libSystem.tbd. These are newer than macOS 11.0 (pipe2: macOS 27, strchrnul: macOS 15.4),
+    # so gdb segfaulted at startup on older macOS (gdb_pipe_cloexec called pipe2 == NULL).
+    # pipe2: use the pipe + FD_CLOEXEC fallback.
+    export ac_cv_func_pipe2=no
+    # strchrnul: gdb calls it directly and only gnulib's *replacement* mode hides the SDK
+    # declaration (`#define strchrnul rpl_strchrnul`); with HAVE_STRCHRNUL=0 the call would
+    # still go to the (unguarded, -Werror) system declaration.
+    export ac_cv_func_strchrnul=yes
+    export gl_cv_func_strchrnul_works=no
+  ''
+  + ''
     mkdir _build
     cd _build
   '';
