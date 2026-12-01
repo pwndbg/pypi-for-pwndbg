@@ -216,4 +216,23 @@ for library in iter_deps(binary_path):
         print("{} is not allowed".format(library), flush=True)
         os._exit(1)
 
+
+def iter_macho_weak_imports(exe: Path) -> typing.Iterator[str]:
+    # A weak import is an API newer than the deployment target (macOS 11.0): on an older macOS
+    # it resolves to NULL and calling it crashes (e.g. pipe2 from macOS 27 made gdb segfault at
+    # startup on macOS 15). Nothing we ship checks for that at runtime.
+    # C++ symbols (typeinfo, vtables, ...) are weak for coalescing, not because of availability.
+    for line in run(["llvm-nm", "-m", "--undefined-only", str(exe)]).splitlines():
+        m = re.search(r"weak external (\S+)", line)
+        if m and not m.group(1).startswith("__Z"):
+            yield line.strip()
+
+
+if system.endswith("-darwin"):
+    weak_imports = list(iter_macho_weak_imports(binary_path))
+    if weak_imports:
+        for line in weak_imports:
+            print("weak import is not allowed: {}".format(line), flush=True)
+        os._exit(1)
+
 os._exit(0)
