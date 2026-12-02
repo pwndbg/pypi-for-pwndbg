@@ -3,17 +3,71 @@ but LLDB asked it for every module with a UUID: on macOS every Mach-O module,
 including the whole dyld shared cache, and with our default server
 (enable-debuginfod.patch) each one meant an HTTP request, which made debugging slow.
 
+A module is ELF if its arch says so (a Mach-O cputype gives "arm64-apple-" with
+no OS, whose default object format is ELF too, hence the vendor check). Without
+an arch (DynamicLoaderDarwin asks for dyld shared cache images by path and UUID
+only) use the target's arch, without a target look at the magic of the
+contents/file.
+
 --- a/lldb/source/Plugins/SymbolLocator/Debuginfod/SymbolLocatorDebuginfod.cpp
 +++ b/lldb/source/Plugins/SymbolLocator/Debuginfod/SymbolLocatorDebuginfod.cpp
-@@ -166,6 +166,11 @@
+@@ -9,7 +9,9 @@
+ #include "SymbolLocatorDebuginfod.h"
+ 
+ #include "lldb/Core/PluginManager.h"
++#include "lldb/Host/FileSystem.h"
+ #include "lldb/Interpreter/OptionValueString.h"
++#include "lldb/Target/Target.h"
+ #include "lldb/Utility/Args.h"
+ #include "lldb/Utility/LLDBLog.h"
+ #include "lldb/Utility/Log.h"
+@@ -157,6 +159,39 @@
+   return symbol_file;
+ }
+ 
++// Debuginfod serves ELF files by GNU build ID: don't ask it for anything else
++// (on macOS that is every module, the whole dyld shared cache included).
++static bool IsNotELF(const ModuleSpec &module_spec) {
++  ArchSpec arch = module_spec.GetArchitecture();
++  // No arch, e.g. dyld shared cache images (DynamicLoaderDarwin passes just the
++  // path and the UUID, the file isn't on disk): the target's.
++  if (!arch.IsValid())
++    if (lldb::TargetSP target_sp = module_spec.GetTargetSP())
++      arch = target_sp->GetArchitecture();
++  if (arch.IsValid()) {
++    // An ArchSpec made from a Mach-O cputype is "arm64-apple-" (no OS), whose
++    // default object format is ELF.
++    const llvm::Triple &triple = arch.GetTriple();
++    return !triple.isOSBinFormatELF() ||
++           triple.getVendor() == llvm::Triple::Apple;
++  }
++  // No arch and no target (PlatformDarwin::GetModuleFromSharedCaches passes
++  // the image's contents along): look at the magic.
++  lldb::DataBufferSP file_data;
++  const uint8_t *magic = nullptr;
++  if (lldb::DataExtractorSP data = module_spec.GetExtractor()) {
++    if (data->GetByteSize() >= 4)
++      magic = data->GetDataStart();
++  } else if (FileSystem::Instance().Exists(module_spec.GetFileSpec())) {
++    file_data = FileSystem::Instance().CreateDataBuffer(
++        module_spec.GetFileSpec().GetPath(), 4, 0);
++    if (file_data && file_data->GetByteSize() >= 4)
++      magic = file_data->GetBytes();
++  }
++  return magic && llvm::StringRef(reinterpret_cast<const char *>(magic), 4) !=
++                      llvm::StringRef("\x7f" "ELF", 4);
++}
++
+ static std::optional<FileSpec>
+ GetFileForModule(const ModuleSpec &module_spec,
+                  std::function<std::string(llvm::object::BuildID)> UrlBuilder) {
+@@ -164,7 +199,8 @@
+   // Don't bother if we don't have a valid UUID, Debuginfod isn't available,
+   // or if the 'symbols.enable-external-lookup' setting is false.
    if (!module_uuid.IsValid() || !llvm::canUseDebuginfod() ||
-       !ModuleList::GetGlobalModuleListProperties().GetEnableExternalLookup())
+-      !ModuleList::GetGlobalModuleListProperties().GetEnableExternalLookup())
++      !ModuleList::GetGlobalModuleListProperties().GetEnableExternalLookup() ||
++      IsNotELF(module_spec))
      return {};
-+  // Debuginfod serves ELF files by GNU build ID. Don't ask it for Mach-O/COFF
-+  // modules (on macOS that is every module, incl. the whole dyld shared cache).
-+  const ArchSpec &module_arch = module_spec.GetArchitecture();
-+  if (module_arch.IsValid() && !module_arch.GetTriple().isOSBinFormatELF())
-+    return {};
  
    // Grab LLDB's Debuginfod overrides from the
-   // plugin.symbol-locator.debuginfod.* settings.
