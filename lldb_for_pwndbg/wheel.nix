@@ -282,6 +282,15 @@ let
                 exit 1
             fi
 
+            # liblldb loads the plugin RTLD_GLOBAL: its static libedit/ncurses/libc++ must not
+            # interpose e.g. Python's readline module (lldb-no-exclude-libs.patch)
+            exported=$(llvm-nm -D --defined-only $native/liblldbPluginScriptInterpreterPython.so \
+                | awk '{ print $3 }' | grep -vxE 'lldb_(initialize|terminate)_ScriptInterpreterPython|PyInit__lldb' || true)
+            if [ -n "$exported" ]; then
+                echo "liblldbPluginScriptInterpreterPython.so exports symbols:" $exported
+                exit 1
+            fi
+
             # lldb's copies of lldbHost/LLVMSupport/... must not interpose liblldb's
             # (lldb-no-exclude-libs.patch)
             exported=$(llvm-nm -D --defined-only ./src/lldb_for_pwndbg/_vendor/bin/lldb \
