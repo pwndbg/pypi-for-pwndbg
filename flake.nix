@@ -100,7 +100,7 @@
           pkgs.callPackage ./lldb_for_pwndbg/lldb.nix {
             python3 = targetPython pkgs v;
             version = "23.1.6";
-            pypiVersion = "23.1.6.post2";
+            pypiVersion = "23.1.6.post3";
             monorepoSrc = pkgs.fetchFromGitHub {
               owner = "llvm";
               repo = "llvm-project";
