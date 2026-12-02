@@ -20,6 +20,12 @@ zig cc rejects some linker options lldb 23 uses ("error: unsupported linker arg"
    gets the terminfo library its (static) libedit needs; wheel.nix checks that only
    Python symbols are left undefined.
 
+3. The plugin exported everything it links statically (upstream doesn't link
+   libedit/ncurses/libc++ statically, and --exclude-libs would hide them anyway):
+   liblldb loads it RTLD_GLOBAL, so e.g. Python's GNU readline module (lazy binding)
+   bound read_history & co. to the plugin's libedit. A version script exports only
+   the entry points: lldb_initialize_/lldb_terminate_ (PluginManager) and PyInit__lldb.
+
 --- a/lldb/cmake/modules/AddLLDB.cmake
 +++ b/lldb/cmake/modules/AddLLDB.cmake
 @@ -496,7 +496,11 @@
@@ -46,12 +52,14 @@ zig cc rejects some linker options lldb 23 uses ("error: unsupported linker arg"
    )
    add_python_wrapper(lldbPluginScriptInterpreterPython)
    if (APPLE)
-@@ -60,7 +62,7 @@
+@@ -60,7 +62,9 @@
        "LINKER:-undefined,dynamic_lookup")
    elseif (UNIX)
++    set(map "${CMAKE_CURRENT_BINARY_DIR}/lldbPluginScriptInterpreterPython-exports.map")
++    file(WRITE "${map}" "{ global: lldb_initialize_ScriptInterpreterPython; lldb_terminate_ScriptInterpreterPython; PyInit__lldb; local: *; };\n")
      target_link_options(lldbPluginScriptInterpreterPython PRIVATE
 -      "LINKER:--unresolved-symbols=ignore-all")
-+      "LINKER:-z,undefs")
++      "LINKER:-z,undefs" "LINKER:--version-script,${map}")
    else()
      # For the limited API, rely on #pragma comment(lib, "python3.lib")
      # emitted by SWIG. For the full API, link the version-specific import lib.
