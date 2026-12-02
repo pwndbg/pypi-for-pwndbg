@@ -1,0 +1,19 @@
+Ask debuginfod only for ELF modules. Debuginfod looks files up by GNU build ID,
+but LLDB asked it for every module with a UUID: on macOS every Mach-O module,
+including the whole dyld shared cache, and with our default server
+(enable-debuginfod.patch) each one meant an HTTP request, which made debugging slow.
+
+--- a/lldb/source/Plugins/SymbolLocator/Debuginfod/SymbolLocatorDebuginfod.cpp
++++ b/lldb/source/Plugins/SymbolLocator/Debuginfod/SymbolLocatorDebuginfod.cpp
+@@ -166,6 +166,11 @@
+   if (!module_uuid.IsValid() || !llvm::canUseDebuginfod() ||
+       !ModuleList::GetGlobalModuleListProperties().GetEnableExternalLookup())
+     return {};
++  // Debuginfod serves ELF files by GNU build ID. Don't ask it for Mach-O/COFF
++  // modules (on macOS that is every module, incl. the whole dyld shared cache).
++  const ArchSpec &module_arch = module_spec.GetArchitecture();
++  if (module_arch.IsValid() && !module_arch.GetTriple().isOSBinFormatELF())
++    return {};
+ 
+   // Grab LLDB's Debuginfod overrides from the
+   // plugin.symbol-locator.debuginfod.* settings.

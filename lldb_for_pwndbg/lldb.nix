@@ -63,6 +63,8 @@ portableStdenv.mkDerivation (finalAttrs: {
     ./patches/fix-apple-memory-mapping.patch
     ./patches/enable-debuginfod.patch
     ./patches/debuginfod-user-agent.patch
+    # only ELF modules (macOS asked for every Mach-O module, the whole dyld shared cache)
+    ./patches/debuginfod-elf-only.patch
 
     # Use pkg-config for curl to get transitive deps (openssl, nghttp2, etc.)
     ./patches/debuginfod-pkgconfig-curl.patch
@@ -70,8 +72,8 @@ portableStdenv.mkDerivation (finalAttrs: {
     # todo: upstream changes?
     ./patches/lldb-fix-cross-python.patch
 
-    # zig cc rejects --exclude-libs; safe while
-    # LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS is off (details in the patch).
+    # zig cc rejects --exclude-libs and --unresolved-symbols: version scripts for the
+    # tools and the Python plugin, -z undefs for the plugin (details in the patch).
     ./patches/lldb-no-exclude-libs.patch
 
     # Let `expr` reach thread-local variables that only exist in the ELF
