@@ -681,14 +681,17 @@
           zig = pkgs.buildPackages.zig_glibc_2_28.zig;
 
           pkgsCross = pkgs.pkgsCross // {
-            aarch64-android30 = fun_pkgs {
-              localSystem = system;
-              crossSystem = {
-                config = "aarch64-unknown-linux-android";
-                androidSdkVersion = "30";
-              };
-              config.allowUnfreePredicate = pkg: lib.getName pkg == "ndk";
-            };
+            # Splicing merges the build machine's Python versions into the Android
+            # wheel attributes. Expose only versions available for the Android host.
+            aarch64-android30 =
+              (fun_pkgs {
+                localSystem = system;
+                crossSystem = {
+                  config = "aarch64-unknown-linux-android";
+                  androidSdkVersion = "30";
+                };
+                config.allowUnfreePredicate = pkg: lib.getName pkg == "ndk";
+              }).pkgsHostTarget;
             # Gone from nixpkgs along with x86_64-darwin support (26.11); our macOS toolchain is zig
             # (see `replaceCrossStdenv`), which doesn't need nixpkgs' Darwin bootstrap. The flags
             # only lift nixpkgs' refusals (meta.platforms no longer lists x86_64-darwin).

@@ -58,7 +58,7 @@ Build the Android wheel on Linux (x86_64 or aarch64) or macOS (Apple Silicon).
 Nix fetches the NDK r26d sysroot and the [CPython Android package](https://www.python.org/downloads/android/).
 The target's `androidSdkVersion` in `flake.nix` sets the minimum API for Zig
 (`aarch64-linux-android.30`), the NDK libraries and the wheel tag.
-`android/default.nix` generates the Bionic configuration for `ZIG_LIBC`.
+`zig/android/default.nix` generates the Bionic configuration for `ZIG_LIBC`.
 The build only uses files from the NDK sysroot, so the NDK tools don't have to run on the host.
 
 ```bash
@@ -87,7 +87,8 @@ extension dependencies, such as `libssl_python.so` for `import ssl`.
 The Android build links libipt for decoding Intel Processor Trace data. Recording a trace
 requires an Intel PT-capable target. Android app sandboxes may restrict execution and
 debugging. GDB can track Linux threads even when it warns about a missing `libthread_db`.
-The Android build omits debuginfod and is built separately from the release matrix.
+The Android build omits debuginfod. GitHub Actions builds the CPython 3.14 wheel and
+debug archive for Android in both the stable and development GDB release workflows.
 
 ## Runtime lookups
 

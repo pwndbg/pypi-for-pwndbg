@@ -6,7 +6,7 @@ on:
       buildType:
         description: 'What build?'
         required: true
-        default: 'all'
+        default: 'gdb'
         type: choice
         options: [gdb, gdb_dev, lldb, lldb_dev]
 
@@ -61,18 +61,13 @@ jobs:
       buildType: ${{ steps.set-build-type.outputs.buildType }}
     steps:
       - id: set-build-type
+        env:
+          BUILD_TYPE: ${{ inputs.buildType }}
         run: |
-          if [[ "${GITHUB_REF_NAME}" =~ ^gdb_dev- ]]; then
-            echo "buildType=gdb_dev" >> $GITHUB_OUTPUT
-          elif [[ "${GITHUB_REF_NAME}" =~ ^gdb- ]]; then
-            echo "buildType=gdb" >> $GITHUB_OUTPUT
-          elif [[ "${GITHUB_REF_NAME}" =~ ^lldb_dev- ]]; then
-            echo "buildType=lldb_dev" >> $GITHUB_OUTPUT
-          elif [[ "${GITHUB_REF_NAME}" =~ ^lldb- ]]; then
-            echo "buildType=lldb" >> $GITHUB_OUTPUT
-          else
-            echo "buildType=${{ github.event.inputs.buildType }}" >> $GITHUB_OUTPUT
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            BUILD_TYPE="${GITHUB_REF_NAME%%-*}"
           fi
+          echo "buildType=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
         shell: bash
 
   # The patched zig (built from source) is the same derivation for every target: build it once
@@ -129,6 +124,8 @@ jobs:
           # linux-musl
           packages.aarch64-linux.pkgsCross.aarch64-multiplatform-musl,
           packages.aarch64-linux.pkgsCross.musl64,
+          # Android
+          packages.aarch64-linux.pkgsCross.aarch64-android30,
           # macOS
           packages.aarch64-linux.pkgsCross.aarch64-darwin,
           packages.aarch64-linux.pkgsCross.x86_64-darwin,

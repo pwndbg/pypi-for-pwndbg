@@ -22,7 +22,7 @@ wheel-gdb_dev-for-pwndbg.<py_version>
 wheel-lldb_dev-for-pwndbg.<py_version>
 ```
 
-`<py_version>` is one of `310 311 312 313 314 315` (see `pythonVersions` in `flake.nix`).
+`<py_version>` is one of `310 311 312 313 314 315`. Android GDB supports only `314` (see `gdbPythonVersions` in `flake.nix`).
 
 **Important — GDB is per-Python, LLDB is not.** GDB wheels are tagged for a specific CPython ABI (`cp312-...`), so you build one wheel per Python version. LLDB wheels are built as a single **`abi3`** wheel that works across all Python versions at runtime (see "LLDB dynamic script interpreter" below). The LLDB attributes still take a `<py_version>` because the *build* links against a concrete libpython, but the produced wheel is Python-version-agnostic.
 
@@ -70,7 +70,7 @@ pytest -vvv tests/test_images.py -k "ubuntu_22.04"
 
 ## CI
 
-`.github/workflows/pypi.yml` cross-builds every target on `ubuntu-24.04-arm` (one matrix entry per `packages.aarch64-linux.pkgsCross.<target>`, macOS and linux-musl included). `build-gdb.yml` builds all Python versions of one target, `build-lldb.yml` only 310 (abi3).
+`.github/workflows/pypi.yml` cross-builds every target on `ubuntu-24.04-arm` (one matrix entry per `packages.aarch64-linux.pkgsCross.<target>`). `build-gdb.yml` reads each target's supported Python versions from the flake. The GDB matrix includes `aarch64-android30` (CPython 3.14). `build-lldb.yml` builds only 310 (abi3).
 
 The patched zig (`packages.<system>.zig`) is the same derivation for every target. The `zig-cache` job builds it once and stores just its closure (~80 MB, a `file://` binary cache via `nix copy`) in the GitHub Actions cache under `zig-<drv hash>`; the build jobs restore it and `nix copy --no-check-sigs --from` it before building. Nothing else is cached. GitHub's cache is scoped per ref, so a tag run builds zig once (unless the default branch already has that key).
 
@@ -159,4 +159,5 @@ python-build-standalone versions/hashes for macOS and linux-musl (aarch64 + x86_
 - Linux glibc ≥ 2.31: armv7l · ≥ 2.32: powerpc64le · ≥ 2.36: loongarch64 · ≥ 2.39: riscv64
 - Linux musl ≥ 1.2: x86_64, aarch64 (`pkgsCross.musl64`, `pkgsCross.aarch64-multiplatform-musl`; `musllinux_1_2_*` wheels)
 - macOS ≥ 11.0: x86_64, aarch64
+- Android API 30+ on arm64-v8a (`pkgsCross.aarch64-android30`, GDB with CPython 3.14)
 - **Not** supported: Windows

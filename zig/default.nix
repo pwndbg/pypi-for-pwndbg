@@ -94,7 +94,7 @@ let
       cc = callPackage ./cc.nix {
         inherit zig;
         darwinSdkroot = if targetPlatform.isDarwin then sdkroot else null;
-        androidLibc = if targetPlatform.isAndroid then callPackage ../android { } else null;
+        androidLibc = if targetPlatform.isAndroid then callPackage ./android { } else null;
       };
       inherit bintools;
       extraPackages = [ ];
