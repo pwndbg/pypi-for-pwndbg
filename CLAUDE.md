@@ -121,7 +121,7 @@ Releases are triggered by pushing git tags:
 
 ### `zig/` directory
 
-Custom Nix derivations that create a Zig-based toolchain (cc-wrapper + bintools-wrapper + stdenv) for every target. zig is nixpkgs' `zig_0_17` built from source with patches in `zig/patches/` for its Mach-O linker (`macho-bind-addend.patch`: per-entry bind addends, else boost.regex in source-highlight makes gdb abort at startup; `macho-flat-namespace.patch`: `-flat_namespace`) and its ELF lld invocation (`elf-exe-version-script.patch`: pass `--version-script` for executables too, needed by LLDB).
+Custom Nix derivations that create a Zig-based toolchain (cc-wrapper + bintools-wrapper + stdenv) for every target. zig is nixpkgs' `zig_0_17` built from source with patches in `zig/patches/` for its Mach-O linker (`macho-bind-addend.patch`: per-entry bind addends; `macho-flat-namespace.patch`: `-flat_namespace`) and its ELF lld invocation (`elf-exe-version-script.patch`: pass `--version-script` for executables too, needed by LLDB).
 
 macOS specifics (`zig/default.nix`):
 - bintools are llvm tools (`zig/bintools-darwin.nix`), no libc / apple-sdk in the wrappers;

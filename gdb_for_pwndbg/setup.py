@@ -1,18 +1,34 @@
-from setuptools import setup
-from setuptools.command.install import install
-import subprocess
-import shutil
 import os
-from setuptools import setup, find_packages
-import pathlib
+from setuptools import Distribution, find_packages, setup
+from setuptools.command.bdist_wheel import bdist_wheel
 
-here = pathlib.Path(__file__).parent.resolve()
+
+class BinaryDistribution(Distribution):
+    def has_ext_modules(self):
+        return True
+
+
+class GdbWheel(bdist_wheel):
+    def get_tag(self):
+        # Use the target ABI in both the filename and WHEEL metadata.
+        return tuple(os.environ["GDB_WHEEL_TAG"].split("-"))
+
 
 setup(
     name="gdb-for-pwndbg",
+    distclass=BinaryDistribution,
+    cmdclass={"bdist_wheel": GdbWheel},
     version="@version@",
     url="https://github.com/pwndbg/pypi-for-pwndbg",
     description="Prebuilt GDB binaries for Pwndbg, ensuring reliable debugger integration, autocompletion, and IDE support.",
+    long_description=(
+        "This package provides GDB with Python support for [Pwndbg](https://pwndbg.re/). "
+        "Install it in the Python environment you want to use, then run `gdb`. "
+        "The Linux and Android wheels also include `gdbserver`.\n\n"
+        "See the [build and installation instructions](https://github.com/pwndbg/pypi-for-pwndbg#readme) "
+        "for supported platforms and Android requirements."
+    ),
+    long_description_content_type="text/markdown",
 
     package_dir={"": "src"},  # Optional
 

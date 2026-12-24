@@ -50,12 +50,55 @@ where `post{fix_number}` indicates our patch or fix release.
 - linux (glibc 2.39>=), riscv64
 - linux-musl (musl 1.2>=), x86_64, aarch64 (e.g. Alpine)
 - macos (11.0>=), x86_64, aarch64
+- Android 11+ (API 30), arm64-v8a, CPython 3.14 (experimental GDB and gdbserver build)
 
+### Building GDB for Android
+
+Build the Android wheel on Linux (x86_64 or aarch64) or macOS (Apple Silicon).
+Nix fetches the NDK r26d sysroot and the [CPython Android package](https://www.python.org/downloads/android/).
+The target's `androidSdkVersion` in `flake.nix` sets the minimum API for Zig
+(`aarch64-linux-android.30`), the NDK libraries and the wheel tag.
+`android/default.nix` generates the Bionic configuration for `ZIG_LIBC`.
+The build only uses files from the NDK sysroot, so the NDK tools don't have to run on the host.
+
+```bash
+nix build '.#pkgsCross.aarch64-android30.wheel-gdb-for-pwndbg.314'
+ls result/*.whl
+```
+
+For just the binaries and GDB data files, use `nix build '.#pkgsCross.aarch64-android30.gdb-for-pwndbg.314'`.
+
+Copy the wheel to an Android shell with CPython 3.14, `libpython3.14.so` and permission to
+execute files in the installation directory. Check for the [Android wheel tag](https://peps.python.org/pep-0738/#packaging)
+before installing the local file.
+
+```bash
+python -m pip debug --verbose | grep cp314-cp314-android_30_arm64_v8a
+python -m pip install ./gdb_for_pwndbg-*-cp314-cp314-android_30_arm64_v8a.whl
+gdb -nx -batch -ex 'python import gdb, sys; print(gdb.VERSION, sys.version)'
+gdbserver --version
+```
+
+GDB uses a relative `DT_RUNPATH` to find `libpython3.14.so` in the Python environment's
+`lib/` directory. In a virtual environment the launcher creates a symlink there on first
+use. It leaves `LD_LIBRARY_PATH` unchanged. The Python installation must resolve its own
+extension dependencies, such as `libssl_python.so` for `import ssl`.
+
+The Android build links libipt for decoding Intel Processor Trace data. Recording a trace
+requires an Intel PT-capable target. Android app sandboxes may restrict execution and
+debugging. GDB can track Linux threads even when it warns about a missing `libthread_db`.
+The Android build omits debuginfod and is built separately from the release matrix.
 
 ## Runtime lookups
 
 The binaries are statically linked against their dependencies, so nothing is read from the
-Nix store at runtime. Two libraries still look for data on the host system:
+Nix store at runtime. Some libraries load data files at runtime.
+
+### Source code highlighting (GDB)
+
+GDB is built with `--disable-source-highlight`. For syntax highlighting in `list`,
+GDB uses Pygments when it is available in the same Python environment. Pwndbg already
+depends on Pygments. For standalone GDB, install it with `python -m pip install pygments`.
 
 ### TLS certificates (LLDB's debuginfod client: libcurl + OpenSSL)
 

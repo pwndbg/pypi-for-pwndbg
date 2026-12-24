@@ -21,7 +21,9 @@ let
     stdenv.buildPlatform != stdenv.targetPlatform
   ) "${stdenv.targetPlatform.config}-";
   system = stdenv.targetPlatform.system;
+  inherit (stdenv.targetPlatform) isAndroid;
   isMusl = stdenv.targetPlatform.isMusl;
+  verifySystem = if isAndroid then wheelType else system + lib.optionalString isMusl "-musl";
   # musl's loader is also its libc: /lib/ld-musl-<arch>.so.1
   muslLoaderArch =
     {
@@ -52,6 +54,7 @@ let
     }
     .${system};
   interpreterPath = if isMusl then "/lib/ld-musl-${muslLoaderArch}.so.1" else glibcInterpreterPath;
+  origin = if isAndroid then "\${ORIGIN}" else "$ORIGIN";
   glibcWheelType =
     {
       "x86_64-linux" = "manylinux_2_28_x86_64";
@@ -70,7 +73,9 @@ let
     .${system};
   # musl 1.2 (time64): zig's bundled musl
   wheelType =
-    if isMusl then
+    if isAndroid then
+      "android_${stdenv.targetPlatform.androidSdkVersion}_arm64_v8a"
+    else if isMusl then
       "musllinux_1_2_${lib.head (builtins.match "manylinux_[0-9]+_[0-9]+_(.*)" glibcWheelType)}"
     else
       glibcWheelType;
@@ -94,6 +99,7 @@ let
           rcodesign
         ];
         env.IS_LINUX = if stdenv.hostPlatform.isLinux then "1" else "0";
+        env.IS_ANDROID = if isAndroid then "1" else "0";
         env.BUILD_DEBUG_TARBALL = "0";
 
         passthru = {
@@ -120,7 +126,8 @@ let
 
         PY_VERSION="${removeDot gdb_drv.pythonVersion}"
         GDB_DIR="${gdb_drv}"
-        WHEEL_OUT_NAME=gdb_for_pwndbg-${gdb_drv.pypiVersion}-cp$PY_VERSION-cp$PY_VERSION-${wheelType}
+        export GDB_WHEEL_TAG=cp$PY_VERSION-cp$PY_VERSION-${wheelType}
+        WHEEL_OUT_NAME=gdb_for_pwndbg-${gdb_drv.pypiVersion}-$GDB_WHEEL_TAG
 
         mkdir -p ./src/gdb_for_pwndbg/_vendor/bin
         mkdir -p ./src/gdb_for_pwndbg/_vendor/share
@@ -136,13 +143,18 @@ let
             cp $GDB_DIR/bin/gdbserver ./src/gdb_for_pwndbg/_vendor/bin/
             chmod -R +w ./src/
 
-            # gdbserver doesn't link libpython: on musl zig links it fully static (no interpreter)
-            if patchelf --print-interpreter ./src/gdb_for_pwndbg/_vendor/bin/gdbserver >/dev/null 2>&1; then
-                patchelf --set-interpreter ${interpreterPath} ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
+            # Android already uses the NDK's /system/bin/linker64.
+            if [ "$IS_ANDROID" -eq 0 ]; then
+                # On musl Zig links gdbserver fully statically (no interpreter).
+                if patchelf --print-interpreter ./src/gdb_for_pwndbg/_vendor/bin/gdbserver >/dev/null 2>&1; then
+                    patchelf --set-interpreter ${interpreterPath} ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
+                fi
+                patchelf --set-interpreter ${interpreterPath} ./src/gdb_for_pwndbg/_vendor/bin/gdb
             fi
-            patchelf --set-interpreter ${interpreterPath} ./src/gdb_for_pwndbg/_vendor/bin/gdb
 
-            patchelf --set-rpath '$ORIGIN/../../../../../../lib' ./src/gdb_for_pwndbg/_vendor/bin/gdb
+            # Keep any new LOAD segment aligned for 16 KiB Android devices.
+            patchelf ${lib.optionalString isAndroid "--page-size 16384"} \
+                --set-rpath '${origin}/../../../../../../lib' ./src/gdb_for_pwndbg/_vendor/bin/gdb
         else
             # whatever install name the build's libpython had (nixpkgs: store path, PBS: @rpath/...)
             OLD_LIBPYTHON=$(llvm-otool -L ./src/gdb_for_pwndbg/_vendor/bin/gdb | awk '/libpython/ { print $1; exit }')
@@ -184,13 +196,13 @@ let
             rcodesign sign --entitlements-xml-file ${./gdb.entitlements} ./src/gdb_for_pwndbg/_vendor/bin/gdb
         fi
 
-        python3 ${./verify.py} ${system}${lib.optionalString isMusl "-musl"} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdb
+        python3 ${./verify.py} ${verifySystem} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdb
         if [ "$IS_LINUX" -eq 1 ]; then
-            python3 ${./verify.py} ${system}${lib.optionalString isMusl "-musl"} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
+            python3 ${./verify.py} ${verifySystem} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
         fi
 
         python3 setup.py bdist_wheel
-        mv dist/*.whl $out/$WHEEL_OUT_NAME.whl
+        mv dist/$WHEEL_OUT_NAME.whl $out/
       '';
 in
 final

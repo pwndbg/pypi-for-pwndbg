@@ -22,7 +22,7 @@ def iter_libpython_paths():
 def get_libpython_name():
     libpy = get_config_var("INSTSONAME")
     is_valid_path = False
-    if sys.platform == "linux":
+    if sys.platform in ("linux", "android"):
         is_valid_path = libpy.endswith(".so") or ".so." in libpy
     elif sys.platform == "darwin":
         is_valid_path = libpy.endswith(".dylib")
