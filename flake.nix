@@ -73,7 +73,7 @@
           pkgs.callPackage ./gdb_for_pwndbg/gdb.nix {
             python3 = targetPython pkgs v;
             version = "18.1";
-            pypiVersion = "18.1.0.post5";
+            pypiVersion = "18.1.0.post6";
             src = pkgs.fetchurl {
               url = "mirror://gnu/gdb/gdb-18.1.tar.xz";
               hash = "sha256-zZ/D/itHdDhA5CwVktPYf4MC6xhjnAuLS6CJgALiNI8=";
