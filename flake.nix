@@ -34,9 +34,20 @@
         "315"
       ];
 
+      # python.org ships Android headers and libpython together, starting with 3.14.
+      androidPython."314" = {
+        pythonVersion = "3.14";
+        version = "3.14.4";
+        url = "https://www.python.org/ftp/python/3.14.4/python-3.14.4-aarch64-linux-android.tar.gz";
+        sha256 = "410fff96f47d818136f91f79c8f83202e1364aeaab2022d00fa70e53007ebde1";
+      };
+      gdbPythonVersions =
+        pkgs:
+        if pkgs.stdenv.hostPlatform.isAndroid then builtins.attrNames androidPython else pythonVersions;
+
       fun_gdb_wheel =
         pkgs: name:
-        (lib.genAttrs pythonVersions (
+        (lib.genAttrs (gdbPythonVersions pkgs) (
           v:
           pkgs.callPackage ./gdb_for_pwndbg/wheel.nix {
             gdb_drv = pkgs.${name}.${v};
@@ -48,14 +59,16 @@
       # headers + libpython), see python_pbs/
       targetPython =
         pkgs: v:
-        if pkgs.stdenv.hostPlatform.isDarwin || pkgs.stdenv.hostPlatform.isMusl then
+        if pkgs.stdenv.hostPlatform.isAndroid then
+          pkgs.callPackage ./python_pbs androidPython.${v}
+        else if pkgs.stdenv.hostPlatform.isDarwin || pkgs.stdenv.hostPlatform.isMusl then
           pkgs.python-pbs.${v}
         else
           pkgs."python${v}";
 
       fun_gdb =
         pkgs:
-        (lib.genAttrs pythonVersions (
+        (lib.genAttrs (gdbPythonVersions pkgs) (
           v:
           pkgs.callPackage ./gdb_for_pwndbg/gdb.nix {
             python3 = targetPython pkgs v;
@@ -69,7 +82,7 @@
         ));
       fun_gdb_dev =
         pkgs:
-        (lib.genAttrs pythonVersions (
+        (lib.genAttrs (gdbPythonVersions pkgs) (
           v:
           pkgs.callPackage ./gdb_for_pwndbg/gdb.nix {
             python3 = targetPython pkgs v;
@@ -146,11 +159,11 @@
         {
           # nixpkgs' zig 0.17 (runs on this set's host, i.e. the build machine when used as
           # `buildPackages.zig_glibc_2_28`), wrapped into our cc/bintools/stdenv. Patched: zig's
-          # Mach-O linker gave consecutive binds to the same symbol the first one's addend, e.g.
-          # boost.regex's character class names (pointers into one weak array) -> source-highlight's
-          # static regexes throw at startup -> gdb aborts before main.
+          # Mach-O linker used the first addend for consecutive binds to the same symbol,
+          # even for pointers to different offsets in the same weak array.
           zig_glibc_2_28 = prev.callPackage ./zig {
-            zig = prev.zig_0_17.overrideAttrs (old: {
+            # Keep Zig's LLVM dependencies native even for an Android target.
+            zig = prev.pkgsBuildBuild.zig_0_17.overrideAttrs (old: {
               patches = old.patches ++ [
                 ./zig/patches/macho-bind-addend.patch
                 ./zig/patches/macho-flat-namespace.patch
@@ -438,53 +451,6 @@
             propagatedBuildInputs = [ final.gmp-static ];
           };
 
-          # Only Boost.Regex (all source-highlight needs). zig is clang, but its wrapper isn't flagged
-          # `isClang`, so pick b2's clang toolset by hand and stop clang.jam from adding its own
-          # `--target=…`: it would override zig's `-target …gnu.2.28`. Boost < 1.91: nixpkgs' patch
-          # (applied there only for `isClang`); >= 1.91: clang.jam's `<triple>none` option.
-          boost-static =
-            let
-              onlyRegex = builtins.replaceStrings [ "--without-python" ] [ "--with-regex" ];
-              isClang = final.portableStaticStdenv.cc.isClang or false;
-              # start of the clang block in nixpkgs' user-config.jam (the gcc block looks the same)
-              clangCross = "using clang : cross : ${final.portableStaticStdenv.cc.targetPrefix}c++\n  : ";
-            in
-            (makeStatic (prev.boost.override { toolset = "clang"; })).overrideAttrs (old: {
-              patches =
-                old.patches
-                ++ lib.optional (!isClang && lib.versionOlder old.version "1.91") (
-                  prev.path + "/pkgs/development/libraries/boost/fix-clang-target.patch"
-                );
-              # user-config.jam is written by nixpkgs' preConfigure
-              postConfigure =
-                (old.postConfigure or "")
-                + lib.optionalString (!isClang && lib.versionAtLeast old.version "1.91") ''
-                  substituteInPlace user-config.jam --replace-fail \
-                    ${lib.escapeShellArg "${clangCross}<archiver>"} \
-                    ${lib.escapeShellArg "${clangCross}<triple>none <archiver>"}
-                '';
-              buildPhase = onlyRegex old.buildPhase;
-              installPhase = onlyRegex old.installPhase;
-            });
-
-          sourceHighlight-static =
-            (makeStatic (prev.sourceHighlight.override { boost = final.boost-static; })).overrideAttrs
-              (old: {
-                # gdb links libsource-highlight.a, which needs libboost_regex.a
-                propagatedBuildInputs = [ final.boost-static ];
-                # C++17 drops `register`; nixpkgs adds this upstream patch only for `isClang`
-                patches =
-                  old.patches
-                  ++ lib.optional (!(final.portableStaticStdenv.cc.isClang or false)) (
-                    prev.fetchpatch {
-                      name = "remove-register-keyword";
-                      url = "https://git.savannah.gnu.org/cgit/src-highlite.git/patch/?id=416b39758dba2c74515584514a959ad1b0ad50d1";
-                      hash = "sha256-R5A7IGHhU82EqceMCsuNBanhRz4dFVqiaH8637dr7jw=";
-                      includes = [ "lib/*" ];
-                    }
-                  );
-              });
-
           libxml2-static = (makeStatic prev.libxml2).overrideAttrs (
             # macOS has no iconv in libc
             lib.optionalAttrs final.stdenv.hostPlatform.isDarwin {
@@ -658,13 +624,14 @@
           );
         };
 
+      # Android uses Zig and the NDK sysroot, so the build host needn't run the NDK tools.
       # Cross builds for macOS (e.g. `pkgsCross.aarch64-darwin` on Linux): nixpkgs' darwin cross
       # stdenv (clang + cctools + apple-sdk) doesn't even evaluate on Linux (cctools is Darwin-only;
       # infinite recursion through apple-sdk -> libiconv -> compiler-rt -> python3), so use zig,
       # which brings its own libSystem stubs and Mach-O linker (zig/default.nix).
       replaceCrossStdenv =
         { buildPackages, baseStdenv }:
-        if baseStdenv.hostPlatform.isDarwin then
+        if baseStdenv.hostPlatform.isDarwin || baseStdenv.hostPlatform.isAndroid then
           baseStdenv.override {
             extraBuildInputs = [ ];
             cc = buildPackages.zig_glibc_2_28.cc;
@@ -714,6 +681,17 @@
           zig = pkgs.buildPackages.zig_glibc_2_28.zig;
 
           pkgsCross = pkgs.pkgsCross // {
+            # Splicing merges the build machine's Python versions into the Android
+            # wheel attributes. Expose only versions available for the Android host.
+            aarch64-android30 =
+              (fun_pkgs {
+                localSystem = system;
+                crossSystem = {
+                  config = "aarch64-unknown-linux-android";
+                  androidSdkVersion = "30";
+                };
+                config.allowUnfreePredicate = pkg: lib.getName pkg == "ndk";
+              }).pkgsHostTarget;
             # Gone from nixpkgs along with x86_64-darwin support (26.11); our macOS toolchain is zig
             # (see `replaceCrossStdenv`), which doesn't need nixpkgs' Darwin bootstrap. The flags
             # only lift nixpkgs' refusals (meta.platforms no longer lists x86_64-darwin).

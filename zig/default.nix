@@ -38,7 +38,9 @@ let
   macosMinVersion = "11.0";
 
   target =
-    if targetPlatform.isLinux && targetPlatform.is32bit then
+    if targetPlatform.isAndroid then
+      "aarch64-linux-android.${targetPlatform.androidSdkVersion}"
+    else if targetPlatform.isLinux && targetPlatform.is32bit then
       "${targetPlatform.parsed.cpu.family}-linux-${targetPlatform.parsed.abi.name}${abiVersion}"
     else if targetPlatform.isLinux then
       "${targetPlatform.parsed.cpu.name}-linux-${targetPlatform.parsed.abi.name}${abiVersion}"
@@ -52,7 +54,7 @@ let
   # propagate Darwin packages built with this very compiler), and the bintools are only for build
   # systems and setup hooks: llvm tools, which unlike cctools also run on Linux (cross builds);
   # zig's `ld.lld` is ELF-only.
-  noDarwinLibc = lib.optionalAttrs targetPlatform.isDarwin {
+  noNixLibc = lib.optionalAttrs (targetPlatform.isDarwin || targetPlatform.isAndroid) {
     libc = null;
     apple-sdk = null;
   };
@@ -65,7 +67,7 @@ let
         else
           callPackage ./bintools.nix { inherit zig; };
     }
-    // noDarwinLibc
+    // noNixLibc
   );
 
   # The raw Apple SDK (fixed-output, platform independent; `apple-sdk` itself is Darwin-only and
@@ -92,12 +94,17 @@ let
       cc = callPackage ./cc.nix {
         inherit zig;
         darwinSdkroot = if targetPlatform.isDarwin then sdkroot else null;
+        androidLibc = if targetPlatform.isAndroid then callPackage ./android { } else null;
       };
       inherit bintools;
       extraPackages = [ ];
       nixSupport.cc-cflags = [
         "-target"
         target
+      ]
+      ++ lib.optionals targetPlatform.isAndroid [
+        "-dynamic"
+        "-pie"
       ];
       extraBuildCommands =
         lib.optionalString targetPlatform.isLoongArch64 ''
@@ -105,9 +112,14 @@ let
             --replace-quiet -mno-strict-align "" \
             --replace-quiet -mstrict-align ""
         ''
+        + lib.optionalString targetPlatform.isAndroid ''
+          # Zig derives __ANDROID_API__ from the versioned target.
+          substituteInPlace $out/nix-support/cc-cflags \
+            --replace-fail "-D__ANDROID_API__=${targetPlatform.androidSdkVersion}" ""
+        ''
         + darwinFlags;
     }
-    // noDarwinLibc
+    // noNixLibc
   );
 in
 {

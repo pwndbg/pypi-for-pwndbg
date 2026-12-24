@@ -29,7 +29,6 @@
   gmp-static,
   mpfr-static,
   libipt-static,
-  sourceHighlight-static,
 
   breakpointHook,
   python3,
@@ -42,6 +41,9 @@
     "$datadir/auto-load"
   ],
 }:
+let
+  inherit (stdenv.hostPlatform) isAndroid;
+in
 portableStdenv.mkDerivation (finalAttrs: {
   pname = "gdb";
   inherit version src;
@@ -54,6 +56,7 @@ portableStdenv.mkDerivation (finalAttrs: {
     # Android's MiniDebugInfo (.gnu_debugdata): entry point 0 and only some sections
     ./patches/minidebuginfo-android.patch
   ]
+  ++ lib.optional isAndroid ./patches/android.patch
   # Native aarch64-darwin support (Can Acar's "[PATCH 00/15] GDB: Initial AArch64-Darwin support",
   # https://inbox.sourceware.org/gdb-patches/20251029200227.91464-1-canacar@imcan.dev/), rebased
   # onto gdb 18.1: 02/15 is already upstream, 08/15 and 12/15 needed context fixes.
@@ -64,6 +67,10 @@ portableStdenv.mkDerivation (finalAttrs: {
   postPatch = lib.optionalString stdenv.targetPlatform.isDarwin ''
     substituteInPlace gdb/darwin-nat.c \
       --replace-fail '#include "bfd/mach-o.h"' '#include "mach-o.h"'
+
+    # Decoding Intel PT from remote targets needs libipt, but only local recording needs Linux perf.
+    substituteInPlace gdb/configure gdbserver/configure gdbsupport/configure \
+      --replace-fail 'as_fn_error $? "linux/perf_event.h missing or too old" "$LINENO" 5' ':'
   '';
 
   strictDeps = true;
@@ -88,17 +95,14 @@ portableStdenv.mkDerivation (finalAttrs: {
     gmp-static
     mpfr-static
     libipt-static
-    sourceHighlight-static
-
     ncurses-static
     expat-static
     zlib-static
     zstd-static
     xz-static
-    libdebuginfod-zig-static
-
-    python3
-  ];
+  ]
+  ++ lib.optional (!isAndroid) libdebuginfod-zig-static
+  ++ [ python3 ];
 
   passthru = {
     pythonVersion = python3.pythonVersion;
@@ -108,13 +112,15 @@ portableStdenv.mkDerivation (finalAttrs: {
 
   # since py3.14 probably this is required for cross compilation
   env._PYTHON_PROJECT_BASE = "${python3}";
+  # Keep $out/lib out of Android binaries. The wheel sets GDB's relative RUNPATH.
+  env.NIX_NO_SELF_RPATH = lib.optionalString isAndroid "1";
 
   env.NIX_CFLAGS_COMPILE = builtins.concatStringsSep " " (
     [
       "-Wno-format-nonliteral"
       "-fPIC"
     ]
-    ++ lib.optionals stdenv.targetPlatform.isLinux [
+    ++ lib.optionals (stdenv.targetPlatform.isLinux && !isAndroid) [
       "-Wl,--build-id=sha1"
     ]
     ++ lib.optionals stdenv.targetPlatform.isDarwin [
@@ -126,9 +132,21 @@ portableStdenv.mkDerivation (finalAttrs: {
   );
 
   preConfigure = ''
-    # source-highlight/guile are probed with `AC_PATH_PROG(..., pkg-config)`, which misses the
+    # Guile is probed with `AC_PATH_PROG(..., pkg-config)`, which misses the
     # target-prefixed pkg-config of cross builds
     export ac_cv_path_pkg_config_prog_path=$(command -v "$PKG_CONFIG")
+  ''
+  + lib.optionalString isAndroid ''
+    # Allow 16 KiB pages on newer Android devices.
+    export LDFLAGS="$LDFLAGS -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384"
+    # Bionic declares variadic ptrace(int, ...). Skip the hundreds of fixed-arity probes.
+    export gdb_cv_func_ptrace_args=int,int,long,long
+    # gnulib can't run its probes when cross compiling for Bionic.
+    export gl_cv_func_gettimeofday_clobber=no gl_cv_func_gettimeofday_posix_signature=yes
+    export gl_cv_func_realpath_works=yes gl_cv_func_lstat_dereferences_slashed_symlink=yes
+    export gl_cv_func_memchr_works=yes gl_cv_func_stat_file_slash=yes
+    export gl_cv_func_strerror_0_works=yes gl_cv_func_working_strerror=yes
+    export gl_cv_func_getcwd_path_max=yes
   ''
   + lib.optionalString stdenv.targetPlatform.isDarwin ''
     # AC_CHECK_FUNCS only links a dummy call, which succeeds against zig's (newest SDK)
@@ -179,13 +197,15 @@ portableStdenv.mkDerivation (finalAttrs: {
     "--with-mpfr=${mpfr-static.dev}"
     "--with-expat"
     "--with-libexpat-prefix=${expat-static.dev}"
-    "--enable-source-highlight"
-
+    # Use GDB's Python styling support without GNU Source-highlight's external data files.
+    "--disable-source-highlight"
     "--disable-sim"
     "--disable-inprocess-agent"
-    # python-pbs (macOS): a script standing in for python-config, see python_pbs/
+    # Prebuilt CPython: a script standing in for python-config, see python_pbs/
     "--with-python=${python3.gdbPythonConfig or python3.pythonOnBuildForHost.interpreter}"
-    "--with-debuginfod=yes"
+    (if isAndroid then "--without-debuginfod" else "--with-debuginfod=yes")
+    "--with-intel-pt=yes"
+    "--with-lzma"
   ];
 
   configurePlatforms = [
@@ -246,7 +266,6 @@ portableStdenv.mkDerivation (finalAttrs: {
   #      -ltinfo \
   #      -lexpat \
   #      -lzstd \
-  #      -lsource-highlight \
   #      -lipt \
   #      ${libiconv-static}/lib/libiconv.a \
   #      ${libcxx}/lib/libc++.a ${libcxx}/lib/libc++abi.a \

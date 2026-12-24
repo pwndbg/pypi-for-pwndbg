@@ -52,6 +52,44 @@ def iter_elf_deps(exe: Path) -> typing.Iterator[Path]:
         yield Path(line)
 
 
+def verify_android(exe: Path):
+    _, api, abi = system.split("_", 2)
+    headers = run(["llvm-readelf", "-hldW", str(exe)])
+    if abi != "arm64_v8a" or not re.search(r"Machine:\s+AArch64", headers):
+        sys.exit(f"{exe}: expected Android ARM64")
+    if "[Requesting program interpreter: /system/bin/linker64]" not in headers:
+        sys.exit(f"{exe}: unexpected Android interpreter")
+    runpaths = re.findall(r"\(RUNPATH\).*?\[(.*?)\]", headers)
+    expected = ["${ORIGIN}/../../../../../../lib"] if exe.name == "gdb" else []
+    if runpaths != expected or "(RPATH)" in headers:
+        sys.exit(f"{exe}: expected DT_RUNPATH {expected}, got {runpaths}")
+    loads = [line.split() for line in headers.splitlines() if line.lstrip().startswith("LOAD ")]
+    if not loads or any(int(segment[-1], 16) < 16384 for segment in loads):
+        sys.exit(f"{exe}: expected 16 KiB page alignment")
+
+    # ELF note header, padded name "Android\0", then the minimum API as a little-endian uint32.
+    note = subprocess.check_output(
+        ["llvm-objcopy", "--only-section=.note.android.ident", "-O", "binary", str(exe), "-"]
+    )
+    if note[12:20] != b"Android\0" or int.from_bytes(note[20:24], "little") != int(api):
+        sys.exit(f"{exe}: expected Android API {api}")
+
+    needed = {str(dep) for dep in iter_elf_deps(exe)}
+    allowed = {"libc.so", "libm.so", "libdl.so"}
+    if exe.name == "gdb":
+        libpython = f"libpython{python_version}.so"
+        if libpython not in needed:
+            sys.exit(f"{exe}: missing {libpython}")
+        allowed.add(libpython)
+    if needed - allowed:
+        sys.exit(f"{exe}: unexpected dependencies: {sorted(needed - allowed)}")
+
+
+if system.startswith("android_"):
+    verify_android(binary_path)
+    sys.exit(0)
+
+
 # by the target system, not the build host (macOS binaries can be built on Linux)
 if system.endswith("-darwin"):
     iter_deps = iter_macho_deps

@@ -1,4 +1,4 @@
-# Prebuilt CPython (python-build-standalone) for macOS and linux-musl to build gdb/lldb against:
+# Prebuilt CPython (python-build-standalone for macOS and linux-musl, python.org for Android):
 # CPython's configure doesn't support cross builds for macOS (macOS is built on Linux too),
 # nixpkgs' musl cross build fails in its dependencies (tzdata, tcl, ...), and only the headers and
 # libpython are needed to link against (at runtime libpython comes from the user's venv).
@@ -19,6 +19,8 @@ let
     inherit version;
 
     src = fetchurl { inherit url sha256; };
+    # The python.org Android archive also contains build scripts and a test app.
+    sourceRoot = lib.optionalString stdenvNoCC.hostPlatform.isAndroid "prefix";
 
     dontConfigure = true;
     dontBuild = true;

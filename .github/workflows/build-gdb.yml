@@ -43,39 +43,20 @@ jobs:
         nix copy --no-check-sigs --from "file://$PWD/zig-cache" "$(cat zig-cache/zig-path)"
         rm -rf zig-cache
 
-    - name: mk dist
+    - name: Build GDB wheels and debug archives
+      shell: bash
+      env:
+        ATTRIBUTE: ${{ inputs.attribute }}
       run: |
         mkdir dist
-
-    - name: build 310
-      run: |
-        nix build '.#${{ inputs.attribute }}.310.debug' -o ./result
-        cp ./result/* ./dist/
-
-    - name: build 311
-      run: |
-        nix build '.#${{ inputs.attribute }}.311.debug' -o ./result
-        cp ./result/* ./dist/
-
-    - name: build 312
-      run: |
-        nix build '.#${{ inputs.attribute }}.312.debug' -o ./result
-        cp ./result/* ./dist/
-
-    - name: build 313
-      run: |
-        nix build '.#${{ inputs.attribute }}.313.debug' -o ./result
-        cp ./result/* ./dist/
-
-    - name: build 314
-      run: |
-        nix build '.#${{ inputs.attribute }}.314.debug' -o ./result
-        cp ./result/* ./dist/
-
-    - name: build 315
-      run: |
-        nix build '.#${{ inputs.attribute }}.315.debug' -o ./result
-        cp ./result/* ./dist/
+        # The flake exposes only the Python versions supported by this target.
+        versions=$(nix eval --json ".#$ATTRIBUTE" --apply builtins.attrNames | jq -er '.[]')
+        for version in $versions; do
+          echo "::group::Build $version"
+          nix build ".#$ATTRIBUTE.$version.debug" -o ./result
+          cp ./result/* ./dist/
+          echo "::endgroup::"
+        done
 
     - name: Upload to draft GitHub Release
       if: github.ref_type == 'tag'
