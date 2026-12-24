@@ -93,13 +93,7 @@ debug archive for Android in both the stable and development GDB release workflo
 ## Runtime lookups
 
 The binaries are statically linked against their dependencies, so nothing is read from the
-Nix store at runtime. Some libraries load data files at runtime.
-
-### Source code highlighting (GDB)
-
-GDB is built with `--disable-source-highlight`. For syntax highlighting in `list`,
-GDB uses Pygments when it is available in the same Python environment. Pwndbg already
-depends on Pygments. For standalone GDB, install it with `python -m pip install pygments`.
+Nix store at runtime. Two libraries still look for data on the host system:
 
 ### TLS certificates (LLDB's debuginfod client: libcurl + OpenSSL)
 
