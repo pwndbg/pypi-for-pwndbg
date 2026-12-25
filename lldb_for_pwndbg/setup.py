@@ -1,15 +1,23 @@
-from setuptools import setup
-from setuptools.command.install import install
-import subprocess
-import shutil
 import os
-from setuptools import setup, find_packages
-import pathlib
+from setuptools import Distribution, find_packages, setup
+from setuptools.command.bdist_wheel import bdist_wheel
 
-here = pathlib.Path(__file__).parent.resolve()
+
+class BinaryDistribution(Distribution):
+    def has_ext_modules(self):
+        return True
+
+
+class LldbWheel(bdist_wheel):
+    def get_tag(self):
+        # Cross-compiling: use the target tag in both the filename and WHEEL.
+        return tuple(os.environ["LLDB_WHEEL_TAG"].split("-"))
+
 
 setup(
     name="lldb-for-pwndbg",
+    distclass=BinaryDistribution,
+    cmdclass={"bdist_wheel": LldbWheel},
     version="@version@",
     url="https://github.com/pwndbg/pypi-for-pwndbg",
     description="Prebuilt LLDB binaries for Pwndbg, ensuring reliable debugger integration, autocompletion, and IDE support.",

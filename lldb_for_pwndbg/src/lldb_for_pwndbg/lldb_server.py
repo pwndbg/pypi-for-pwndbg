@@ -7,7 +7,9 @@ from sysconfig import get_config_var
 
 
 here = pathlib.Path(__file__).parent.resolve()
-lldb_server_path = here / pathlib.Path('_vendor/bin/lldb-server')
+# LLDB looks in ../bin relative to lldb/native/liblldb.so, so a direct
+# `import lldb` can launch processes even when lldb-server isn't on PATH.
+lldb_server_path = here.parent / "lldb/bin/lldb-server"
 
 
 def get_loader():

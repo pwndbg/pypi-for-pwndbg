@@ -23,6 +23,7 @@ let
   system = stdenv.targetPlatform.system;
   inherit (stdenv.targetPlatform) isAndroid;
   isMusl = stdenv.targetPlatform.isMusl;
+  verify = if isAndroid then ../verify-android.py else ./verify.py;
   verifySystem = if isAndroid then wheelType else system + lib.optionalString isMusl "-musl";
   # musl's loader is also its libc: /lib/ld-musl-<arch>.so.1
   muslLoaderArch =
@@ -196,9 +197,9 @@ let
             rcodesign sign --entitlements-xml-file ${./gdb.entitlements} ./src/gdb_for_pwndbg/_vendor/bin/gdb
         fi
 
-        python3 ${./verify.py} ${verifySystem} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdb
+        python3 ${verify} ${verifySystem} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdb
         if [ "$IS_LINUX" -eq 1 ]; then
-            python3 ${./verify.py} ${verifySystem} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
+            python3 ${verify} ${verifySystem} ${gdb_drv.pythonVersion} ./src/gdb_for_pwndbg/_vendor/bin/gdbserver
         fi
 
         python3 setup.py bdist_wheel

@@ -8,7 +8,6 @@ from sysconfig import get_config_var
 
 here = pathlib.Path(__file__).parent.resolve()
 lldb_path = here / pathlib.Path('_vendor/bin/lldb')
-lldb_server_path = here / pathlib.Path('_vendor/bin/lldb-server')
 
 
 def iter_libpython_paths():
@@ -22,7 +21,7 @@ def iter_libpython_paths():
 def get_libpython_name():
     libpy = get_config_var("INSTSONAME")
     is_valid_path = False
-    if sys.platform == "linux":
+    if sys.platform in ("linux", "android"):
         is_valid_path = libpy.endswith(".so") or ".so." in libpy
     elif sys.platform == "darwin":
         is_valid_path = libpy.endswith(".dylib")
@@ -107,9 +106,6 @@ def main():
         envs.setdefault("PYTHONNOUSERSITE", "1")
         envs['PYTHONPATH'] = ':'.join(sys.path)
         envs['PYTHONHOME'] = ':'.join([sys.prefix, sys.exec_prefix])
-
-    if sys.platform == "linux" and "LLDB_DEBUGSERVER_PATH" not in envs:
-        envs["LLDB_DEBUGSERVER_PATH"] = str(lldb_server_path)
 
     exec_prog(str(lldb_path), sys.argv, envs)
 

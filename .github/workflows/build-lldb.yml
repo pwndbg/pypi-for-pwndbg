@@ -20,17 +20,6 @@ jobs:
   build-lldb:
     runs-on: ${{ inputs.os }}
     timeout-minutes: 360
-    strategy:
-      fail-fast: false
-      matrix:
-        version: [
-          310,
-#          311,
-#          312,
-#          313,
-#          314,
-#          315,
-        ]
     permissions:
       contents: write  # IMPORTANT: mandatory for github-release upload
     steps:
@@ -54,13 +43,14 @@ jobs:
         nix copy --no-check-sigs --from "file://$PWD/zig-cache" "$(cat zig-cache/zig-path)"
         rm -rf zig-cache
 
-    - name: mk dist
+    - name: Build LLDB wheel and debug archive
+      env:
+        ATTRIBUTE: ${{ inputs.attribute }}
       run: |
         mkdir dist
-
-    - name: build
-      run: |
-        nix build '.#${{ inputs.attribute }}.${{ matrix.version }}.debug' -o ./result
+        # Build abi3 with the oldest headers. Android links the target's libpython.
+        version=$(nix eval --raw ".#$ATTRIBUTE" --apply 'versions: builtins.head (builtins.attrNames versions)')
+        nix build ".#$ATTRIBUTE.$version.debug" -o ./result
         cp ./result/* ./dist/
 
     - name: Upload to draft GitHub Release
