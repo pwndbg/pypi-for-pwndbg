@@ -112,13 +112,13 @@
           v:
           pkgs.callPackage ./lldb_for_pwndbg/lldb.nix {
             python3 = targetPython pkgs v;
-            version = "23.1.6";
-            pypiVersion = "23.1.6.post2";
+            version = "23.1.8";
+            pypiVersion = "23.1.8.post1";
             monorepoSrc = pkgs.fetchFromGitHub {
               owner = "llvm";
               repo = "llvm-project";
-              rev = "llvmorg-23.1.6";
-              hash = "sha256-zhZdCo2xbt9G9wKTsLsjDZcdA+zn+fi9ygd0hkNe3Rc=";
+              rev = "llvmorg-23.1.8";
+              hash = "sha256-47AghTA4ztcJ5bqfiU6bB38KW9Ue8g9vAmFbnwaFONw=";
             };
             patches = [ ];
           }
