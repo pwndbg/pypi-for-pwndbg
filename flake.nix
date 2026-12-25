@@ -41,13 +41,13 @@
         url = "https://www.python.org/ftp/python/3.14.4/python-3.14.4-aarch64-linux-android.tar.gz";
         sha256 = "410fff96f47d818136f91f79c8f83202e1364aeaab2022d00fa70e53007ebde1";
       };
-      gdbPythonVersions =
+      pythonVersionsFor =
         pkgs:
         if pkgs.stdenv.hostPlatform.isAndroid then builtins.attrNames androidPython else pythonVersions;
 
       fun_gdb_wheel =
         pkgs: name:
-        (lib.genAttrs (gdbPythonVersions pkgs) (
+        (lib.genAttrs (pythonVersionsFor pkgs) (
           v:
           pkgs.callPackage ./gdb_for_pwndbg/wheel.nix {
             gdb_drv = pkgs.${name}.${v};
@@ -68,7 +68,7 @@
 
       fun_gdb =
         pkgs:
-        (lib.genAttrs (gdbPythonVersions pkgs) (
+        (lib.genAttrs (pythonVersionsFor pkgs) (
           v:
           pkgs.callPackage ./gdb_for_pwndbg/gdb.nix {
             python3 = targetPython pkgs v;
@@ -82,7 +82,7 @@
         ));
       fun_gdb_dev =
         pkgs:
-        (lib.genAttrs (gdbPythonVersions pkgs) (
+        (lib.genAttrs (pythonVersionsFor pkgs) (
           v:
           pkgs.callPackage ./gdb_for_pwndbg/gdb.nix {
             python3 = targetPython pkgs v;
@@ -98,7 +98,7 @@
 
       fun_lldb_wheel =
         pkgs: name:
-        (lib.genAttrs pythonVersions (
+        (lib.genAttrs (pythonVersionsFor pkgs) (
           v:
           pkgs.callPackage ./lldb_for_pwndbg/wheel.nix {
             lldb_drv = pkgs.${name}.${v};
@@ -108,7 +108,7 @@
 
       fun_lldb =
         pkgs:
-        (lib.genAttrs pythonVersions (
+        (lib.genAttrs (pythonVersionsFor pkgs) (
           v:
           pkgs.callPackage ./lldb_for_pwndbg/lldb.nix {
             python3 = targetPython pkgs v;
@@ -125,7 +125,7 @@
         ));
       fun_lldb_dev =
         pkgs:
-        (lib.genAttrs pythonVersions (
+        (lib.genAttrs (pythonVersionsFor pkgs) (
           v:
           pkgs.callPackage ./lldb_for_pwndbg/lldb.nix {
             python3 = targetPython pkgs v;
@@ -462,12 +462,15 @@
             (makeStatic (prev.libedit.override { ncurses = final.ncurses-static; })).overrideAttrs
               (old: {
                 propagatedBuildInputs = [ final.ncurses-static ];
-                # musl's wchar_t is ISO 10646, but only gcc pre-includes the stdc-predef.h that
-                # says so; nixpkgs defines it for musl only with `stdenv.cc.isClang` (not zig's)
+                # Both musl and Bionic use Unicode wchar_t. Zig doesn't provide
+                # the feature macro that libedit checks for.
                 env =
                   old.env
-                  // lib.optionalAttrs final.stdenv.hostPlatform.isMusl {
-                    NIX_CFLAGS_COMPILE = "-D__STDC_ISO_10646__=201103L";
+                  // lib.optionalAttrs (final.stdenv.hostPlatform.isMusl || final.stdenv.hostPlatform.isAndroid) {
+                    # Bionic's sys/param.h also lacks the BSD name used in vis.c.
+                    NIX_CFLAGS_COMPILE =
+                      "-D__STDC_ISO_10646__=201103L"
+                      + lib.optionalString final.stdenv.hostPlatform.isAndroid " -DNBBY=CHAR_BIT";
                   };
               });
 
@@ -535,6 +538,8 @@
             in
             (makeStatic (
               prev.openssl.override {
+                # The NDK headers don't support OpenSSL's Linux kernel TLS code.
+                enableKTLS = isLinux && !final.stdenv.hostPlatform.isAndroid;
                 # it re-signs aarch64-darwin binaries with cctools' tools (Darwin-only); static
                 # archives need no signature
                 removeReferencesTo = final.buildPackages.removeReferencesTo.override { signingUtils = ""; };

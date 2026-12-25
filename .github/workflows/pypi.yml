@@ -157,6 +157,8 @@ jobs:
           # linux-musl
           packages.aarch64-linux.pkgsCross.aarch64-multiplatform-musl,
           packages.aarch64-linux.pkgsCross.musl64,
+          # Android
+          packages.aarch64-linux.pkgsCross.aarch64-android30,
           # macOS
           packages.aarch64-linux.pkgsCross.aarch64-darwin,
           packages.aarch64-linux.pkgsCross.x86_64-darwin,

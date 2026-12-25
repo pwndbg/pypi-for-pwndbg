@@ -102,10 +102,9 @@ let
         "-target"
         target
       ]
-      ++ lib.optionals targetPlatform.isAndroid [
-        "-dynamic"
-        "-pie"
-      ];
+      # Zig already requires PIE for Android executables. An explicit -pie
+      # would also apply to shared libraries and conflict with -shared.
+      ++ lib.optional targetPlatform.isAndroid "-dynamic";
       extraBuildCommands =
         lib.optionalString targetPlatform.isLoongArch64 ''
           substituteInPlace $out/nix-support/cc-cflags-before \

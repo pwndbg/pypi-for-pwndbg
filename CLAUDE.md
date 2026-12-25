@@ -22,9 +22,9 @@ wheel-gdb_dev-for-pwndbg.<py_version>
 wheel-lldb_dev-for-pwndbg.<py_version>
 ```
 
-`<py_version>` is one of `310 311 312 313 314 315`. Android GDB supports only `314` (see `gdbPythonVersions` in `flake.nix`).
+`<py_version>` is one of `310 311 312 313 314 315`. Android supports only `314` (see `pythonVersionsFor` in `flake.nix`).
 
-**Important — GDB is per-Python, LLDB is not.** GDB wheels are tagged for a specific CPython ABI (`cp312-...`), so you build one wheel per Python version. LLDB wheels are built as a single **`abi3`** wheel that works across all Python versions at runtime (see "LLDB dynamic script interpreter" below). The LLDB attributes still take a `<py_version>` because the *build* links against a concrete libpython, but the produced wheel is Python-version-agnostic.
+GDB wheels and Android LLDB wheels target a specific CPython ABI. On Linux and macOS, one LLDB `abi3` wheel supports Python 3.10 and later. Its `<py_version>` attribute selects the headers used for the build.
 
 ### Build commands
 
@@ -70,7 +70,7 @@ pytest -vvv tests/test_images.py -k "ubuntu_22.04"
 
 ## CI
 
-`.github/workflows/pypi.yml` cross-builds every target on `ubuntu-24.04-arm` (one matrix entry per `packages.aarch64-linux.pkgsCross.<target>`). `build-gdb.yml` reads each target's supported Python versions from the flake. The GDB matrix includes `aarch64-android30` (CPython 3.14). `build-lldb.yml` builds only 310 (abi3).
+`.github/workflows/pypi.yml` cross-builds every target on `ubuntu-24.04-arm` (one matrix entry per `packages.aarch64-linux.pkgsCross.<target>`). `build-gdb.yml` reads each target's supported Python versions from the flake. Both matrices include `aarch64-android30` (CPython 3.14). `build-lldb.yml` selects `314` on Android and `310` for the other targets.
 
 The patched zig (`packages.<system>.zig`) is the same derivation for every target. The `zig-cache` job builds it once and stores just its closure (~80 MB, a `file://` binary cache via `nix copy`) in the GitHub Actions cache under `zig-<drv hash>`; the build jobs restore it and `nix copy --no-check-sigs --from` it before building. Nothing else is cached. GitHub's cache is scoped per ref, so a tag run builds zig once (unless the default branch already has that key).
 
@@ -92,7 +92,7 @@ Releases are triggered by pushing git tags:
    - Everything is compiled with Zig as CC (via `zig/`, stdenvs `portableStdenv` / `portableStaticStdenv` in `flake.nix`): on **Linux** it enforces glibc 2.28 (2.32 ppc64le, 2.36 loongarch64) and links all dependencies statically except glibc itself; on **macOS** it targets macOS 11.0 with zig's own libSystem stubs and a statically linked libc++. All the `*-static` dependencies (ncurses, libxml2, openssl, curl, expat, libedit, …) are defined in the `overlay` in `flake.nix`.
    - **macOS is also cross-built from Linux**: `replaceCrossStdenv` (nixpkgs config, `flake.nix`) swaps nixpkgs' darwin cross stdenv (clang + cctools + apple-sdk, which doesn't even evaluate on Linux) for the zig one. The same zig toolchain is used for native macOS builds.
    - **Python on macOS and linux-musl** comes from python-build-standalone (`python_pbs/`, `targetPython` in `flake.nix`), not nixpkgs: CPython can't be cross-built for macOS, nixpkgs' musl cross build fails in its dependencies, and only headers + libpython are needed. gdb gets a script standing in for python-config (`gdbPythonConfig`); LLDB's cmake uses a build-machine Python of the same version (`pythonOnBuildForHost`).
-   - **LLDB** is built with `LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS=ON` and the Python limited API, so nothing links libpython (see "LLDB dynamic script interpreter" below). This is what makes the single `abi3` wheel work across Python versions.
+   - **LLDB** is built with `LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS=ON` and the Python limited API. Android's linker needs a direct `DT_NEEDED` on `libpython3.14.so` in the interpreter plugin, added by `wheel.nix`.
 
 2. **`gdb_for_pwndbg/wheel.nix`** / **`lldb_for_pwndbg/wheel.nix`**: Wraps the built binary into a Python wheel.
    - Copies the binary into `src/<pkg>/_vendor/bin/`.
@@ -108,9 +108,9 @@ Releases are triggered by pushing git tags:
    - `lldb` → `lldb_for_pwndbg/src/lldb_for_pwndbg/lldb.py`, `lldb-server` → `lldb_server.py`
    - All set `PYTHONPATH`/`PYTHONHOME`/`PYTHONNOUSERSITE` from the current interpreter, then `os.execve` the bundled binary. On Linux they resolve the dynamic loader from `/proc/self/maps` (per-arch table) and invoke it explicitly, because the binary's interpreter was patched out.
    - **GDB** (`gdb.py`): symlinks `libpython*.so/.dylib` into the venv's `lib/` if missing (`check_lib_python`), and injects `--data-directory`.
-   - **LLDB** (`lldb.py`): finds the current `libpython` and exports its path as `LLDB_PYTHON_LIBRARY`, which liblldb `dlopen`s (`RTLD_GLOBAL`) before loading its Python plugin. On Linux it also points `LLDB_DEBUGSERVER_PATH` at the bundled `lldb-server`.
+   - **LLDB** (`lldb.py`) exports the current `libpython` path as `LLDB_PYTHON_LIBRARY`. liblldb loads it with `RTLD_GLOBAL` before loading its Python plugin. Linux and Android wheels place `lldb-server` in `lldb/bin/`, where liblldb finds it even when Python imports `lldb` without activating the venv.
 
-### LLDB dynamic script interpreter (one LLDB build, any Python ≥ 3.10)
+### LLDB dynamic script interpreter
 
 - With `LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS=ON` the Python script interpreter (incl. the SWIG wrapper) is a separate plugin, `liblldbPluginScriptInterpreterPython.so/.dylib`, linked with the Python C API left undefined (`-z undefs` on Linux, `-undefined dynamic_lookup` on macOS). liblldb doesn't link libpython: at startup PluginManager loads `liblldbPlugin*` from liblldb's directory, and before that liblldb `dlopen`s libpython from `$LLDB_PYTHON_LIBRARY` (`RTLD_GLOBAL`).
 - `_lldb.abi3.so` is an empty library (`lldb-python-module.c`, built in `lldb.nix`) depending on the plugin (Linux: `patchelf --add-needed` in `wheel.nix`, macOS: linked against it): upstream symlinks `_lldb` to the plugin, wheels can't hold symlinks and a copy would load the plugin twice. Python finds `PyInit__lldb` in the dependency.
@@ -159,5 +159,5 @@ python-build-standalone versions/hashes for macOS and linux-musl (aarch64 + x86_
 - Linux glibc ≥ 2.31: armv7l · ≥ 2.32: powerpc64le · ≥ 2.36: loongarch64 · ≥ 2.39: riscv64
 - Linux musl ≥ 1.2: x86_64, aarch64 (`pkgsCross.musl64`, `pkgsCross.aarch64-multiplatform-musl`; `musllinux_1_2_*` wheels)
 - macOS ≥ 11.0: x86_64, aarch64
-- Android API 30+ on arm64-v8a (`pkgsCross.aarch64-android30`, GDB with CPython 3.14)
+- Android API 30+ on arm64-v8a (`pkgsCross.aarch64-android30`, GDB and LLDB with CPython 3.14)
 - **Not** supported: Windows

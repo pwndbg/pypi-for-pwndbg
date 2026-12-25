@@ -99,6 +99,15 @@ portableStdenv.mkDerivation (finalAttrs: {
     lib.optionalString stdenv.targetPlatform.isDarwin ''
       sed -i '/-sectcreate,__TEXT,__info_plist/d' lldb/tools/driver/CMakeLists.txt
     ''
+    + lib.optionalString stdenv.targetPlatform.isAndroid ''
+      # The Zig toolchain uses CMAKE_SYSTEM_NAME=Linux and supplies Bionic itself.
+      # LLDB's headers select HostInfoAndroid via __ANDROID__.
+      substituteInPlace lldb/source/Host/CMakeLists.txt \
+        --replace-fail 'if (CMAKE_SYSTEM_NAME MATCHES "Android")' 'if (LLVM_HOST_TRIPLE MATCHES "android")'
+      # We ship libedit on Android too.
+      substituteInPlace lldb/include/lldb/Host/Editline.h \
+        --replace-fail '#if !defined(_WIN32) && !defined(__ANDROID__)' '#if !defined(_WIN32)'
+    ''
     + ''
       chmod -R a+w ../
       sed -i 's@add_clang_subdirectory(clang-shlib)@@g' ./clang/tools/CMakeLists.txt
@@ -118,6 +127,10 @@ portableStdenv.mkDerivation (finalAttrs: {
   env = {
     # since py3.14 probably this is required for cross compilation
     _PYTHON_PROJECT_BASE = "${python3}";
+  }
+  // lib.optionalAttrs stdenv.targetPlatform.isAndroid {
+    NIX_NO_SELF_RPATH = "1";
+    NIX_LDFLAGS = "-z max-page-size=16384";
   }
   // lib.optionalAttrs stdenv.targetPlatform.isDarwin {
     # zig finds frameworks only through -F (zig/default.nix), so the SDK's framework headers
@@ -201,7 +214,8 @@ portableStdenv.mkDerivation (finalAttrs: {
     # liblldb doesn't link libpython: the Python script interpreter is a plugin
     # (liblldbPluginScriptInterpreterPython, also the `_lldb` module) built with the stable ABI
     # and undefined Python symbols; at startup liblldb dlopen's libpython (RTLD_GLOBAL) from
-    # $LLDB_PYTHON_LIBRARY (set by lldb.py), then the plugin. One build for every Python >= 3.10.
+    # $LLDB_PYTHON_LIBRARY (set by lldb.py), then the plugin. On Android wheel.nix
+    # adds a DT_NEEDED for libpython to the plugin so Bionic can resolve the API.
     (lib.cmakeBool "LLDB_ENABLE_DYNAMIC_SCRIPTINTERPRETERS" true)
     # no fallback to the build's libpython
     (lib.cmakeFeature "LLDB_PYTHON_RUNTIME_LIBRARY_BUILD_PATH" "")

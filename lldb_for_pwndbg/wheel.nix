@@ -27,11 +27,20 @@ let
       "";
   lldbMajorMinorVersion = "${builtins.elemAt lldbMajorMinorVersionArr 0}.${builtins.elemAt lldbMajorMinorVersionArr 1}${lldbPatchSuffix}";
 
-  removeDot = str: builtins.replaceStrings [ "." ] [ "" ] str;
   system = stdenv.targetPlatform.system;
-  isMusl = stdenv.targetPlatform.isMusl;
+  inherit (stdenv.targetPlatform) isAndroid isMusl;
+  pythonTag = "cp${builtins.replaceStrings [ "." ] [ "" ] lldb_drv.pythonVersion}";
+  abiTag = if isAndroid then "${pythonTag}-${pythonTag}" else "cp310-abi3";
   # verify.py's allowlist key
   verifySystem = system + lib.optionalString isMusl "-musl";
+  verify =
+    if isAndroid then
+      "${../verify-android.py} ${wheelType} ${lldb_drv.pythonVersion} --lldb-version ${lldbMajorMinorVersion}"
+    else
+      "${./verify.py} ${verifySystem}";
+  origin = if isAndroid then "\${ORIGIN}" else "$ORIGIN";
+  # Keep new LOAD segments aligned on 16 KiB devices.
+  patchElf = "patchelf" + lib.optionalString isAndroid " --page-size 16384";
   # musl's loader is also its libc: /lib/ld-musl-<arch>.so.1
   muslLoaderArch =
     {
@@ -74,7 +83,9 @@ let
     .${system};
   # musl 1.2 (time64): zig's bundled musl
   wheelType =
-    if isMusl then
+    if isAndroid then
+      "android_${stdenv.targetPlatform.androidSdkVersion}_arm64_v8a"
+    else if isMusl then
       "musllinux_1_2_${lib.head (builtins.match "manylinux_[0-9]+_[0-9]+_(.*)" glibcWheelType)}"
     else
       glibcWheelType;
@@ -98,6 +109,7 @@ let
           rcodesign
         ];
         env.IS_LINUX = if stdenv.hostPlatform.isLinux then "1" else "0";
+        env.IS_ANDROID = if isAndroid then "1" else "0";
         env.BUILD_DEBUG_TARBALL = "0";
 
         passthru = {
@@ -122,10 +134,9 @@ let
         cp -rf ${./src} src
         chmod -R +w ./src/
 
-        MIN_PY_VERSION="cp310"
-        PY_VERSION="${removeDot lldb_drv.pythonVersion}"
+        export LLDB_WHEEL_TAG="${abiTag}-${wheelType}"
         LLDB_DIR="${lldb_drv}"
-        WHEEL_OUT_NAME=lldb_for_pwndbg-${lldb_drv.pypiVersion}-$MIN_PY_VERSION-abi3-${wheelType}
+        WHEEL_OUT_NAME=lldb_for_pwndbg-${lldb_drv.pypiVersion}-$LLDB_WHEEL_TAG
 
         mkdir -p ./src/lldb_for_pwndbg/_vendor/bin
 
@@ -135,7 +146,11 @@ let
         chmod -R +w ./src/
 
         if [ "$IS_LINUX" -eq 1 ]; then
-            cp $LLDB_DIR/bin/lldb-server ./src/lldb_for_pwndbg/_vendor/bin/
+            # SBDebugger searches for lldb-server in ../bin relative to liblldb
+            # when Python imports lldb without running the CLI or activating a venv.
+            server=./src/lldb/bin/lldb-server
+            mkdir -p ./src/lldb/bin
+            cp $LLDB_DIR/bin/lldb-server "$server"
 
             # liblldb (no libpython dependency) and the Python script interpreter plugin side by
             # side: PluginManager loads liblldbPlugin* from liblldb's directory
@@ -149,19 +164,28 @@ let
             cp $LLDB_DIR/lib/lldb-python-module.so $native/$lldb_python_so
             chmod -R +w ./src/
 
-            patchelf --remove-rpath $native/$liblldb
-            patchelf --set-rpath '$ORIGIN' $native/liblldbPluginScriptInterpreterPython.so
-            patchelf --set-rpath '$ORIGIN' \
+            ${patchElf} --remove-rpath $native/$liblldb
+            # Bionic needs a direct dependency to resolve the plugin's Py* symbols.
+            # CPython or the LLDB launcher has already loaded this SONAME.
+            ${patchElf} --set-rpath '${origin}' \
+                ${lib.optionalString isAndroid "--add-needed libpython${lldb_drv.pythonVersion}.so"} \
+                $native/liblldbPluginScriptInterpreterPython.so
+            ${patchElf} --set-rpath '${origin}' \
                      --add-needed liblldbPluginScriptInterpreterPython.so \
                         $native/$lldb_python_so
 
-            patchelf --set-interpreter ${interpreterPath} ./src/lldb_for_pwndbg/_vendor/bin/lldb
-            # lldb-server doesn't link liblldb: on musl zig links it fully static (no interpreter)
-            if patchelf --print-interpreter ./src/lldb_for_pwndbg/_vendor/bin/lldb-server >/dev/null 2>&1; then
-                patchelf --set-interpreter ${interpreterPath} ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
-                patchelf --remove-rpath ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
+            # Keep the NDK's /system/bin/linker64 on Android.
+            if [ "$IS_ANDROID" -eq 0 ]; then
+                patchelf --set-interpreter ${interpreterPath} ./src/lldb_for_pwndbg/_vendor/bin/lldb
             fi
-            patchelf --set-rpath '$ORIGIN/../../../lldb/native' ./src/lldb_for_pwndbg/_vendor/bin/lldb
+            # lldb-server is fully static on musl.
+            if patchelf --print-interpreter "$server" >/dev/null 2>&1; then
+                if [ "$IS_ANDROID" -eq 0 ]; then
+                    patchelf --set-interpreter ${interpreterPath} "$server"
+                fi
+                ${patchElf} --remove-rpath "$server"
+            fi
+            ${patchElf} --set-rpath '${origin}/../../../lldb/native' ./src/lldb_for_pwndbg/_vendor/bin/lldb
         else
             native=./src/lldb/native
             lldb_python_so=$(basename $(ls $native/_lldb*.so))
@@ -226,8 +250,8 @@ let
         nuke-refs ./src/lldb_for_pwndbg/_vendor/bin/lldb
 
         if [ "$IS_LINUX" -eq 1 ]; then
-            llvm-strip ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
-            nuke-refs ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
+            llvm-strip "$server"
+            nuke-refs "$server"
         fi
 
         llvm-strip -S ./src/lldb/native/$lldb_python_so
@@ -258,14 +282,14 @@ let
             done
         fi
 
-        python3 ${./verify.py} ${verifySystem} ./src/lldb_for_pwndbg/_vendor/bin/lldb
+        python3 ${verify} ./src/lldb_for_pwndbg/_vendor/bin/lldb
         if [ "$IS_LINUX" -eq 1 ]; then
-            python3 ${./verify.py} ${verifySystem} ./src/lldb_for_pwndbg/_vendor/bin/lldb-server
+            python3 ${verify} "$server"
         fi
-        python3 ${./verify.py} ${verifySystem} ./src/lldb/native/$lldb_python_so
+        python3 ${verify} ./src/lldb/native/$lldb_python_so
         if [ "$IS_LINUX" -eq 1 ]; then
-            python3 ${./verify.py} ${verifySystem} $native/$liblldb
-            python3 ${./verify.py} ${verifySystem} $native/liblldbPluginScriptInterpreterPython.so
+            python3 ${verify} $native/$liblldb
+            python3 ${verify} $native/liblldbPluginScriptInterpreterPython.so
 
             # the plugin is linked with -z undefs (for the Python C API): anything else left
             # undefined has to come from liblldb or libc (glibc: versioned symbols; musl: the
@@ -300,9 +324,9 @@ let
                 exit 1
             fi
         else
-            python3 ${./verify.py} ${verifySystem} ./src/lldb/native/lldb-argdumper
-            python3 ${./verify.py} ${verifySystem} $native/$liblldb
-            python3 ${./verify.py} ${verifySystem} $native/$plugin
+            python3 ${verify} ./src/lldb/native/lldb-argdumper
+            python3 ${verify} $native/$liblldb
+            python3 ${verify} $native/$plugin
 
             # the plugin is linked with -undefined dynamic_lookup (for the Python C API)
             dynamic=$(llvm-nm -m --undefined-only $native/$plugin \
@@ -313,8 +337,8 @@ let
             fi
         fi
 
-        python3 setup.py bdist_wheel --py-limited-api $MIN_PY_VERSION
-        mv dist/*.whl $out/$WHEEL_OUT_NAME.whl
+        python3 setup.py bdist_wheel
+        mv dist/$WHEEL_OUT_NAME.whl $out/
       '';
 in
 final
